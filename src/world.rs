@@ -4,7 +4,7 @@
 //! то же место, тот же угол, те же перекладки, минимальная дистанция. Ведущий здесь невидимый:
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
-use crate::audio::Features;
+use crate::audio::{Features, CALM};
 use crate::route::{Route, FREE, MIX};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
@@ -49,6 +49,7 @@ pub struct World {
     gap: f32, hold: f32, beats: u32, drops: u32, was_follow: bool,
     pub plan: usize, pub spacing: f32,
     rng: Rng, seed: u64,
+    base: Tune, rush: f32, // ползунки как есть и напор музыки
 }
 
 fn wrap(a: f32) -> f32 { (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI }
@@ -73,7 +74,7 @@ impl World {
         World {
             driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
-            slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed,
+            slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed, base: Tune::default(), rush: CALM,
         }
     }
 
@@ -105,7 +106,11 @@ impl World {
         if self.cars.len() > n { self.cars.truncate(n); self.fresh = true; }
     }
 
-    pub fn set_tune(&mut self, t: Tune) {
+    pub fn set_tune(&mut self, t: Tune) { self.base = t; self.apply(); }
+    /// Настройки машин с учётом музыки: быстрее темп и жёстче звук, быстрее езда.
+    /// Когда много машин едут порознь, прибавка меньше: на экране тесно.
+    fn apply(&mut self) {
+        let t = Tune { speed: (self.base.speed * (1.0 + 0.85 * (self.rush.min(0.8) - CALM) * if self.style == Style::Solo { 1.0 - 0.2 * (self.cars.len() as f32 - 3.0).clamp(0.0, 4.0) } else { 1.0 })).min(self.base.speed.max(1.9)), ..self.base };
         let n = self.cars.len() as f32;
         // дым делим: от шести машин его больше, чем от одной, но экран не должен утонуть
         let share = n.powf(-0.40);
@@ -210,6 +215,8 @@ impl World {
 
     /// Кадр. Машина, которой управляет человек, едет отдельно, остальные катаются без неё и её объезжают.
     pub fn step(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>) {
+        self.rush += (f.rush - self.rush) * (1.0 - (-dt / 0.9).exp());
+        self.apply();
         let hands = self.driver.map(|(k, h)| (k.min(self.cars.len() - 1), h));
         let now = hands.map(|h| h.0);
         if now != self.drove {
@@ -220,6 +227,7 @@ impl World {
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
         c.hands = Some(h); c.letgo = false;
+        c.tune.speed = self.base.speed; // за рулём человек: музыка газом не управляет
         c.dodge = (0.0, 1.0); c.zones.clear();
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);
@@ -243,9 +251,9 @@ impl World {
         for t in &mut self.tempers { t.wait -= dt; }
         let rate = self.cars[0].tune.fire_rate;
         if rate <= 0.0 || !(beat || drop) || f.silent && !follow { return; }
-        if drop || (i > 0.5 && self.calm <= 0.0 && self.rng.f() < 0.35) { // все вместе
+        if drop || (i > 0.66 && self.calm <= 0.0 && self.rng.f() < 0.35) { // все вместе
             self.salvos += 1;
-            self.calm = self.rng.r(9.0, 18.0) / rate.max(0.4);
+            self.calm = self.rng.r(9.0, 18.0) / rate.max(0.4) / (1.0 + f.rush);
             let wave = !drop && self.style == Style::Train && self.rng.f() < 0.5;
             let shots = if drop { 4 } else { 2 + (self.rng.f() * 2.0) as usize };
             for k in 0..n {
@@ -259,18 +267,18 @@ impl World {
             }
             return;
         }
-        if i < 0.44 || self.calm > 8.0 && self.rng.f() < 0.5 { return; }
+        if i < 0.58 || self.calm > 8.0 && self.rng.f() < 0.5 { return; }
         // по одной: кто первый решился, тот и стреляет, следующая заметно позже
         let from = (self.rng.f() * n as f32) as usize;
         let mut at = 0.0;
         for k in (0..n).map(|k| (k + from) % n) {
             let t = self.tempers[k];
-            if t.wait > 0.0 || self.cars[k].mode == Mode::Park || self.rng.f() > 0.62 * t.eager * rate.min(1.6) { continue; }
+            if t.wait > 0.0 || self.cars[k].mode == Mode::Park || self.rng.f() > (0.25 + 0.75 * ((i - 0.58) / 0.30).clamp(0.0, 1.0)) * t.eager * rate.min(1.6) { continue; }
             let p = (0.62 + 0.55 * i) * t.power * self.rng.r(0.85, 1.12);
             self.cars[k].pop_in(at, p);
             let mut d = at;
             for _ in 0..3 { if self.rng.f() > t.burst * (0.5 + 0.5 * i) * rate.min(1.5) { break; } d += self.rng.r(0.09, 0.15); let q = p * self.rng.r(0.6, 0.95); self.cars[k].pop_in(d, q); }
-            self.tempers[k].wait = self.rng.r(0.9, 3.2) / (t.eager * rate.max(0.3));
+            self.tempers[k].wait = self.rng.r(0.9, 3.2) / (t.eager * rate.max(0.3)) / (1.0 + 0.8 * f.rush);
             at = d + self.rng.r(0.16, 0.42);
         }
     }
@@ -508,7 +516,7 @@ impl World {
         let want = match st {
             Style::Carousel if g.mode == Mode::Drift || g.mode == Mode::Eight => (circ * g.turn_radius() / s / n as f32).clamp(2.4, 14.0),
             Style::Carousel => 3.2,
-            _ => (2.6 - 0.42 * (g.beta.abs() / 0.9).min(1.0)) * self.spacing,
+            _ => (2.6 - 0.42 * (g.beta.abs() / 0.9).min(1.0)) * self.spacing * (1.0 + 0.4 * (self.rush - CALM).clamp(0.0, 0.6)), // быстрее едем, больше дистанция
         };
         if changed { self.gap = want; }
         self.gap += (want - self.gap).clamp(-1.3 * dt, 1.1 * dt);

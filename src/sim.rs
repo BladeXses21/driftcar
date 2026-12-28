@@ -514,7 +514,7 @@ impl Sim {
                 let e = (rx.hypot(ry) - self.radius) / self.radius;
                 let tangent = ry.atan2(rx) + self.dir * std::f32::consts::FRAC_PI_2;
                 let aim = tangent + self.dir * (e * 1.3).clamp(-0.6, 0.7);
-                vt = self.drift_speed(i) * (1.0 + 0.06 * self.bass);
+                vt = self.drift_speed(i) * (1.0 + (0.06 + 0.10 * f.rush) * self.bass);
                 // пока идёт перекладка, круг ещё впереди: поправки включаются, когда машина на него вышла
                 let u = ((self.in_mode - self.enter * 0.5) / (self.enter * 0.7 + 0.1)).clamp(0.0, 1.0);
                 want = self.dir * self.v / self.radius + (1.8 * wrap(aim - self.phi)).clamp(-1.2, 1.2) * u * u * (3.0 - 2.0 * u);
@@ -725,7 +725,7 @@ impl Sim {
     fn pops(&mut self, dt: f32, i: f32, beat: bool, drop: bool) {
         if self.mute {}
         else if drop { for k in 0..4 { let p = self.rng.r(1.25, 1.55); self.pops.push((k as f32 * 0.12, p)); } self.since_pop = 0.0; }
-        else if beat && i > 0.48 && self.since_pop > 0.26 && self.rng.f() < self.tune.fire_rate && self.mode != Mode::Park {
+        else if beat && i > 0.58 && self.since_pop > 0.26 && self.rng.f() < self.tune.fire_rate * (0.35 + 0.65 * ((i - 0.58) / 0.25).min(1.0)) && self.mode != Mode::Park {
             self.since_pop = 0.0;
             let p = 0.62 + 0.55 * i + self.rng.r(-0.12, 0.15);
             self.pops.push((0.0, p));

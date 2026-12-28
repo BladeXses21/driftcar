@@ -88,6 +88,22 @@ fn main() {
                 if i % 240000 == 239999 { print!("{}s {} I={:.2} b={:.1} | ", t + 1, if an.out.silent { "тихо" } else { "звук" }, an.out.intensity, (an.out.beats - b0) as f32 / 5.0); b0 = an.out.beats; } }
             println!();
         }
+        "hear" => { // hear файлы...: что слышно в настоящей музыке при разной громкости проигрывателя
+            for p in &a[2..] { let d = std::fs::read(p).unwrap(); print!("{:<10}", std::path::Path::new(p).file_stem().unwrap().to_string_lossy());
+                for vol in [1.0f32] { let mut an = Analyzer::new(48000.0); let mut v = vec![]; let mut b0 = 0; let mut ru = 0.0;
+                    for (i, c) in d.chunks_exact(4).enumerate() { an.push(f32::from_le_bytes(c.try_into().unwrap()) * vol); if i == 480000 { b0 = an.out.beats; } if i > 480000 && i % 4800 == 0 { v.push(an.out.intensity); ru += an.out.rush; } }
+                    let b = (an.out.beats - b0) as f32 / (v.len() as f32 / 10.0); v.sort_by(f32::total_cmp); let n = v.len();
+                    print!(" | {vol:<4} I {:.2} {:.2} {:.2} уд/с {b:.1} дропов {} {}", v[n / 10], v[n / 2], v[n * 9 / 10], an.out.drops, an.debug()); print!(" напор средний {:.2}", ru / n as f32); }
+                println!(); }
+        }
+        "react" => { // react n файлы...: как машины отзываются на настоящую музыку
+            let n: usize = a[2].parse().unwrap();
+            for vol in [1.0f32] { println!("громкость {vol}"); for p in &a[3..] { let d = std::fs::read(p).unwrap(); let (mut v, mut top, mut k, mut dr, mut pops) = (0.0f32, 0.0f32, 0, 0, 0);
+                for seed in 1..=6 { let mut an = Analyzer::new(48000.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }], 60.0, true, seed); wd.set_count(n); wd.set_tune(Tune { smoke: 0.1, ..Default::default() }); let mut was = vec![0; n];
+                    for (fr, q) in d.chunks_exact(3200).enumerate() { for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap()) * vol); } let mut f = an.out; if let Ok(r) = std::env::var("RUSH") { f.rush = r.parse().unwrap(); } wd.step(1.0 / 60.0, &f, None);
+                        for (c, w) in wd.cars.iter_mut().zip(&mut was) { c.skids.clear(); let l = c.flames.len(); if l > *w { pops += l - *w; } *w = l; if fr > 900 { v += c.v / 60.0; top = top.max(c.v / 60.0); k += 1; if c.beta.abs() > 0.3 { dr += 1; } } } } }
+                println!("{:<9} скорость {:.1} (до {:.1}) занос {:>3.0}% хлопков в минуту на машину {:.0}", std::path::Path::new(p).file_stem().unwrap().to_string_lossy(), v / k as f32, top, dr as f32 / k as f32 * 100.0, pops as f32 / 6.0 / n as f32 / (d.len() as f32 / 192000.0 / 60.0)); } }
+        }
         "audio" => { // сырой f32 mono 48k -> интенсивность раз в секунду
             let d = std::fs::read(&a[2]).unwrap(); let mut an = Analyzer::new(48000.0); let mut b0 = 0;
             for (i, c) in d.chunks_exact(4).enumerate() { an.push(f32::from_le_bytes(c.try_into().unwrap()));
