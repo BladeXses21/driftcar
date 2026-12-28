@@ -7,7 +7,7 @@ use std::sync::RwLock;
 pub enum Look {
     Png(&'static [u8]),
     Corvette([f32; 3]), // перекрашенный по карте покраски
-    Toon(usize),        // объёмная мультяшная, номер цвета
+    Toon(usize),        // объёмная мультяшная, номер цвета; сейчас таких в каталоге нет
 }
 pub struct Skin { pub key: &'static str, pub name: &'static str, pub look: Look, pub size: f32 }
 
@@ -15,24 +15,14 @@ pub const CORVETTE: &[u8] = include_bytes!("../assets/skins/corvette.png");
 pub const CORVETTE_PAINT: &[u8] = include_bytes!("../assets/skins/corvette_paint.png");
 macro_rules! png { ($k:literal, $n:literal, $s:literal) => { Skin { key: $k, name: $n, look: Look::Png(include_bytes!(concat!("../assets/skins/", $k, ".png"))), size: $s } } }
 const fn vette(key: &'static str, name: &'static str, c: [f32; 3]) -> Skin { Skin { key, name, look: Look::Corvette(c), size: 1.0 } }
-const fn toon(key: &'static str, name: &'static str, c: usize) -> Skin { Skin { key, name, look: Look::Toon(c), size: 0.9 } }
 
-const SKINS: [Skin; 28] = [
+const SKINS: [Skin; 13] = [
     Skin { key: "corvette", name: "Corvette\nчёрный", look: Look::Png(CORVETTE), size: 1.0 },
     vette("corvette_red", "Corvette\nкрасный", [0.90, 0.13, 0.15]),
     vette("corvette_blue", "Corvette\nсиний", [0.12, 0.40, 0.95]),
     vette("corvette_yellow", "Corvette\nжёлтый", [1.0, 0.76, 0.10]),
     vette("corvette_white", "Corvette\nбелый", [0.94, 0.95, 0.97]),
     vette("corvette_orange", "Corvette\nоранжевый", [1.0, 0.44, 0.08]),
-    png!("niva_white", "Нива\nбелая", 0.92),
-    png!("niva_blue", "Нива\nсиняя", 0.92),
-    png!("niva_pink", "Нива\nрозовая", 0.92),
-    png!("bus_white", "Буханка\nбелая", 1.04),
-    png!("bus_beige", "Буханка\nбежевая", 1.04),
-    png!("bus_black", "Буханка\nчёрная", 1.04),
-    png!("bus_blue", "Буханка\nсиняя", 1.04),
-    png!("bus_pink", "Буханка\nрозовая", 1.04),
-    png!("bus_bread", "Буханка\nбатон", 1.04),
     png!("lashes_pink", "Розовая\nс ресницами", 0.94),
     png!("skyline_blue", "Nissan\nсиний", 1.0),
     png!("skyline_stripes", "Nissan\nс полосами", 1.0),
@@ -40,12 +30,6 @@ const SKINS: [Skin; 28] = [
     png!("skyline_white", "Nissan\nбелый", 1.0),
     png!("skyline_black", "Nissan\nчёрный", 1.0),
     png!("supra_orange", "Supra\nоранжевая", 1.02),
-    toon("toon_teal", "Мультяшная\nбирюзовая", 0),
-    toon("toon_red", "Мультяшная\nкрасная", 1),
-    toon("toon_yellow", "Мультяшная\nжёлтая", 2),
-    toon("toon_purple", "Мультяшная\nфиолетовая", 3),
-    toon("toon_white", "Мультяшная\nбелая", 4),
-    toon("toon_black", "Мультяшная\nчёрная", 5),
 ];
 
 static BUILT: [Skin; SKINS.len()] = SKINS;
