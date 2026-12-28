@@ -1,11 +1,13 @@
 //! Прозрачное окно на весь рабочий стол, которое пропускает клики насквозь.
 mod capture;
+mod gallery;
 mod panel;
 mod settings;
 mod tray;
+mod update;
 
-use driftcar::{audio::Features, car3d::COLORS, scene::*, sim::{Rect, Sim}};
-use settings::{val, AGGR, MARKS, SET, SILENT, SIZE};
+use driftcar::{audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
+use settings::{val, AGGR, CARS, DIST, MARKS, SET, SILENT, SIZE};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -56,7 +58,7 @@ impl Screen {
     fn rects(&self) -> Vec<Rect> {
         self.mons.iter().map(|r| Rect { x0: (r.left - self.x) as f32, y0: (r.top - self.y) as f32, x1: (r.right - self.x) as f32, y1: (r.bottom - self.y) as f32 }).collect()
     }
-    fn scale(&self) -> f32 { [64.0, 54.0][SET.skin.load(Relaxed).min(1)] * val(SIZE) * self.dpi as f32 / 96.0 }
+    fn scale(&self) -> f32 { (if top_view(&settings::skins()) { 64.0 } else { 54.0 }) * val(SIZE) * self.dpi as f32 / 96.0 }
 }
 
 unsafe fn class_of(h: HWND) -> String { let mut b = [0u16; 64]; let n = GetClassNameW(h, &mut b); String::from_utf16_lossy(&b[..n as usize]) }
@@ -112,14 +114,25 @@ unsafe fn present(h: HWND, c: &Canvas, s: &Screen, dirty: &[IRect]) {
 pub fn run() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _mutex = CreateMutexW(None, true, w!("Local\\DriftCarSingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS { return; }
+        // после обновления ждём, пока прежняя версия закроется
+        let updated = std::env::args().any(|a| a == "--updated");
+        let mut tries = if updated { 60 } else { 1 };
+        let _mutex = loop {
+            let m = CreateMutexW(None, true, w!("Local\\DriftCarSingleInstance"));
+            if GetLastError() != ERROR_ALREADY_EXISTS { break m; }
+            if let Ok(h) = m { let _ = CloseHandle(h); }
+            tries -= 1;
+            if tries == 0 { return; }
+            std::thread::sleep(Duration::from_millis(250));
+        };
         timeBeginPeriod(1);
         settings::load();
 
         let feats = Arc::new(Mutex::new(Features { silent: true, ..Default::default() }));
         capture::spawn(feats.clone());
         tray::spawn();
+        update::spawn();
+        if updated { update::cleanup(); }
 
         let hi: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let cls = w!("DriftCar");
@@ -134,7 +147,7 @@ pub fn run() {
         let Some(mut cv) = Canvas::new(scr.w as usize, scr.h as usize) else { return };
         let mut scene = Scene::new(cv.w, cv.h);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
-        let mut sim = Sim::new(scr.rects(), scr.scale(), SET.skin.load(Relaxed) == 0, seed);
+        let mut sim = World::new(scr.rects(), scr.scale(), top_view(&settings::skins()), seed);
         let mut dirty = vec![];
         scene.clear(cv.buf(), &mut dirty);
         present(hwnd, &cv, &scr, &dirty);
@@ -142,7 +155,9 @@ pub fn run() {
 
         let (mut last, mut slow) = (Instant::now(), Instant::now() - Duration::from_secs(5));
         let (mut hidden, mut topmost) = (false, true);
-        let mut look = (usize::MAX, 0.0f32, 0.0f32, 9usize);
+        let started = Instant::now();
+        let mut shown = 0; // сколько машин нарисовано в прошлый раз
+        let mut look = (0u32, 0.0f32, 0.0f32);
         loop {
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
@@ -155,7 +170,7 @@ pub fn run() {
                 if s != scr {
                     if (s.w, s.h) != (scr.w, scr.h) {
                         let Some(c) = Canvas::new(s.w as usize, s.h as usize) else { std::thread::sleep(Duration::from_millis(500)); continue };
-                        cv = c; scene = Scene::new(cv.w, cv.h); look.0 = usize::MAX;
+                        cv = c; scene = Scene::new(cv.w, cv.h); look.0 = 0;
                     }
                     scr = s;
                     sim.set_screen(scr.rects());
@@ -184,24 +199,28 @@ pub fn run() {
             f.intensity = if g <= 1.0 { f.intensity * g } else { (f.intensity * (1.0 + (g - 1.0) * 0.7) + (g - 1.0) * 0.24).min(1.0) };
             if f.silent { f.intensity = 0.0; }
 
-            let now_look = (SET.color.load(Relaxed), val(MARKS), scr.scale(), SET.skin.load(Relaxed));
+            let now_look = (SET.skins_rev.load(Relaxed), val(MARKS), scr.scale());
             let changed = now_look != look;
             if changed {
                 look = now_look;
-                scene.color = COLORS[look.0.min(COLORS.len() - 1)].1;
+                scene.skins = settings::skins();
                 if look.1 == 0.0 && scene.has_marks() { scene.clear(cv.buf(), &mut dirty); present(hwnd, &cv, &scr, &dirty); }
                 scene.skid_life = 13.0 * look.1;
-                scene.top_view = look.3 == 0;
-                sim.set_view(look.2, look.3 == 0);
+                scene.top_view = top_view(&scene.skins);
+                sim.set_view(look.2, scene.top_view);
             }
-            sim.tune = settings::tune();
+            sim.set_count(SET.vals[CARS].load(Relaxed) as usize);
+            sim.plan = SET.plan.load(Relaxed);
+            sim.spacing = val(DIST);
+            sim.set_tune(settings::tune());
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }
             let mut cur = POINT::default();
             let on = SET.follow.load(Relaxed) && GetCursorPos(&mut cur).is_ok();
-            sim.set_cursor(on.then_some([(cur.x - scr.x) as f32, (cur.y - scr.y) as f32]));
+            let cursor = on.then_some([(cur.x - scr.x) as f32, (cur.y - scr.y) as f32]);
+            sim.peek_cursor(cursor);
 
             // тишина, машина стоит, следы исчезли: ничего не рисуем
-            if f.silent && sim.idle() && !scene.has_marks() && !changed && !(sim.time < 0.5) {
+            if f.silent && sim.idle() && !scene.has_marks() && !changed && started.elapsed() > Duration::from_millis(700) && sim.cars.len() == shown {
                 std::thread::sleep(Duration::from_millis(40));
                 last = Instant::now();
                 continue;
@@ -212,10 +231,12 @@ pub fn run() {
             while last.elapsed() < Duration::from_micros(12_500) { std::thread::sleep(Duration::from_millis(1)); }
             let dt = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
-            sim.step(dt, &f);
-            scene.frame(&mut sim, &f, dt, cv.buf(), &mut dirty);
+            shown = sim.cars.len();
+            sim.step(dt, &f, cursor);
+            scene.frame(&mut sim.cars, &f, dt, cv.buf(), &mut dirty);
             present(hwnd, &cv, &scr, &dirty);
         }
+        tray::remove();
         let _ = DestroyWindow(hwnd);
     }
 }

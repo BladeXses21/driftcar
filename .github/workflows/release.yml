@@ -1,0 +1,40 @@
+# Каждый push в main с новым номером версии в Cargo.toml собирает DriftCar.exe и публикует выпуск.
+# Установленные программы находят его сами.
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Номер версии
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$v уже выпущена"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Инструменты
+        run: |
+          sudo apt-get update && sudo apt-get install -y mingw-w64
+          rustup target add x86_64-pc-windows-gnu
+      - name: Сборка
+        env:
+          DRIFTCAR_REPO: ${{ github.repository }}
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-gnu --bin DriftCar
+          mkdir dist
+          cp target/x86_64-pc-windows-gnu/release/DriftCar.exe dist/
+          echo "${{ steps.v.outputs.version }} $(sha256sum dist/DriftCar.exe | cut -d' ' -f1)" > dist/version.txt
+      - name: Выпуск
+        if: steps.v.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ steps.v.outputs.version }}" dist/DriftCar.exe dist/version.txt --target "$GITHUB_SHA" --title "DriftCar ${{ steps.v.outputs.version }}" --generate-notes --latest

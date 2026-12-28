@@ -1,0 +1,158 @@
+//! Сетка скинов с предпросмотром. Под мышью машина крутится, клик добавляет её в гараж или убирает.
+use super::{settings, tray};
+use driftcar::skins::{Art, SKINS};
+use std::cell::RefCell;
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const COLS: i32 = 7;
+struct Tile { art: Art, drawn: bool }
+struct St { tiles: Vec<Option<Tile>>, hover: Option<usize>, turn: f32, font: HFONT, bold: HFONT }
+thread_local! { static ST: RefCell<Option<St>> = const { RefCell::new(None) }; }
+const REST: f32 = -0.42; // под каким углом стоит машина в покое
+
+pub unsafe fn register(hi: HINSTANCE) {
+    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: w!("DriftCarGallery"), hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(), ..Default::default() });
+}
+
+fn cell(i: usize, r: &RECT) -> RECT {
+    let (w, h) = (r.right / COLS, r.bottom / (SKINS.len() as i32).div_euclid(COLS).max(1));
+    let (x, y) = (i as i32 % COLS * w, i as i32 / COLS * h);
+    let g = (w / 26).max(2);
+    RECT { left: x + g, top: y + g, right: x + w - g, bottom: y + h - g }
+}
+
+unsafe fn hit(h: HWND) -> Option<usize> {
+    let mut p = POINT::default();
+    let _ = GetCursorPos(&mut p);
+    if WindowFromPoint(p) != h { return None; }
+    let _ = ScreenToClient(h, &mut p);
+    let mut r = RECT::default();
+    let _ = GetClientRect(h, &mut r);
+    (0..SKINS.len()).find(|i| { let c = cell(*i, &r); p.x >= c.left && p.x < c.right && p.y >= c.top && p.y < c.bottom })
+}
+
+fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | g << 8 | b << 16) }
+
+unsafe fn paint(h: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let dc = BeginPaint(h, &mut ps);
+    let mut r = RECT::default();
+    let _ = GetClientRect(h, &mut r);
+    let mem = CreateCompatibleDC(dc);
+    let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+    let old = SelectObject(mem, bmp);
+    FillRect(mem, &r, GetSysColorBrush(COLOR_WINDOW));
+    SetBkMode(mem, TRANSPARENT);
+    let mine = settings::skins();
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(s) = s.as_mut() else { return };
+        for i in 0..SKINS.len() {
+            let c = cell(i, &r);
+            if !RectVisible(dc, &c).as_bool() { continue; }
+            let (picked, over) = (mine.iter().position(|k| *k == i), s.hover == Some(i));
+            let bg = if picked.is_some() { [226u32, 238, 253] } else if over { [240, 242, 246] } else { [247, 248, 250] };
+            let line = if picked.is_some() { rgb(38, 112, 220) } else if over { rgb(160, 168, 182) } else { rgb(222, 226, 232) };
+            let (br, pen) = (CreateSolidBrush(rgb(bg[0], bg[1], bg[2])), CreatePen(PS_SOLID, if picked.is_some() { 2 } else { 1 }, line));
+            let (ob, op) = (SelectObject(mem, br), SelectObject(mem, pen));
+            let rad = (c.right - c.left) / 9;
+            let _ = RoundRect(mem, c.left, c.top, c.right, c.bottom, rad, rad);
+            SelectObject(mem, ob); SelectObject(mem, op);
+            let _ = DeleteObject(br); let _ = DeleteObject(pen);
+
+            // машина
+            let w = c.right - c.left;
+            let scale = w as f32 * 0.42;
+            let t = s.tiles[i].get_or_insert_with(|| Tile { art: Art::new(i), drawn: false });
+            if over || !t.drawn { t.art.draw(scale, REST + if over { s.turn } else { 0.0 }); t.drawn = !over; }
+            let sp = &t.art.sprite;
+            let n = w.min(sp.size as i32) - 4;
+            let o = (sp.size as i32 - n) / 2;
+            let px: Vec<u32> = (0..n * n).map(|k| {
+                let q = ((k / n + o) * sp.size as i32 + k % n + o) as usize;
+                let sh = sp.shadow[q] as u32 * 80 / 255;
+                let (p, a) = (sp.argb[q], 255 - (sp.argb[q] >> 24));
+                let mix = |b: u32, s: u32| (p >> s & 255) + b * (255 - sh) / 255 * a / 255;
+                mix(bg[0], 16).min(255) << 16 | mix(bg[1], 8).min(255) << 8 | mix(bg[2], 0).min(255)
+            }).collect();
+            let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: n, biHeight: -n, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+            let room = (c.bottom - c.top) * 70 / 100;
+            // квадрат выше отведённого места: сверху и снизу у него фон, лишнее срезаем
+            let (cut, y) = (((n - room) / 2).max(0), c.top + 2 + ((room - n) / 2).max(0));
+            let hh = n - cut * 2;
+            SetDIBitsToDevice(mem, c.left + (w - n) / 2, y, n as u32, hh as u32, 0, cut, 0, n as u32, px.as_ptr() as _, &bi, DIB_RGB_COLORS);
+
+            SelectObject(mem, s.font);
+            SetTextColor(mem, rgb(40, 44, 52));
+            let mut name: Vec<u16> = SKINS[i].name.encode_utf16().collect();
+            let mut tr = RECT { left: c.left + 1, top: c.top + room, right: c.right - 1, bottom: c.bottom - 2 };
+            DrawTextW(mem, &mut name, &mut tr, DT_CENTER | DT_NOPREFIX);
+
+            if let Some(k) = picked { // номер в очереди
+                let d = w / 5;
+                let (br, pen) = (CreateSolidBrush(rgb(38, 112, 220)), CreatePen(PS_SOLID, 1, rgb(38, 112, 220)));
+                let (ob, op) = (SelectObject(mem, br), SelectObject(mem, pen));
+                let mut b = RECT { left: c.right - d - 4, top: c.top + 4, right: c.right - 4, bottom: c.top + 4 + d };
+                let _ = Ellipse(mem, b.left, b.top, b.right, b.bottom);
+                SelectObject(mem, ob); SelectObject(mem, op);
+                let _ = DeleteObject(br); let _ = DeleteObject(pen);
+                SelectObject(mem, s.bold);
+                SetTextColor(mem, rgb(255, 255, 255));
+                let mut t: Vec<u16> = (k + 1).to_string().encode_utf16().collect();
+                DrawTextW(mem, &mut t, &mut b, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+        }
+    });
+    let _ = BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mem);
+    let _ = EndPaint(h, &ps);
+}
+
+unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let px = GetDpiForSystem() as i32;
+            let f = |size: i32, weight: i32| CreateFontW(-size * px / 96, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, w!("Segoe UI"));
+            ST.with(|s| *s.borrow_mut() = Some(St { tiles: (0..SKINS.len()).map(|_| None).collect(), hover: None, turn: 0.0, font: f(12, 400), bold: f(12, 700) }));
+            SetTimer(h, 1, 30, None);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if !IsWindowVisible(h).as_bool() { return LRESULT(0); }
+            let now = hit(h);
+            let mut r = RECT::default();
+            let _ = GetClientRect(h, &mut r);
+            ST.with(|s| {
+                let Ok(mut s) = s.try_borrow_mut() else { return };
+                let Some(s) = s.as_mut() else { return };
+                if s.hover != now {
+                    if let Some(i) = s.hover { if let Some(t) = &mut s.tiles[i] { t.drawn = false; } let _ = InvalidateRect(h, Some(&cell(i, &r)), false); }
+                    s.hover = now; s.turn = 0.0;
+                }
+                if let Some(i) = now { s.turn += 0.07; let _ = InvalidateRect(h, Some(&cell(i, &r)), false); }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(i) = hit(h) {
+                let mut v = settings::skins();
+                match v.iter().position(|k| *k == i) { Some(p) if v.len() > 1 => { v.remove(p); } Some(_) => {} None => v.push(i) }
+                settings::set_skins(v);
+                settings::save();
+                tray::refresh();
+                let _ = InvalidateRect(h, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => { paint(h); LRESULT(0) }
+        WM_DESTROY => { if let Some(s) = ST.with(|s| s.borrow_mut().take()) { let _ = DeleteObject(s.font); let _ = DeleteObject(s.bold); } LRESULT(0) }
+        _ => DefWindowProcW(h, msg, wp, l),
+    }
+}

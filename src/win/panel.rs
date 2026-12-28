@@ -1,5 +1,6 @@
 //! Окно настроек с ползунками. Всё применяется сразу, пока двигаешь.
 use super::settings::{self, SET, SILENT, SLIDERS};
+use driftcar::world::PLANS;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -14,6 +15,10 @@ const ID_TOP: usize = 200;
 const ID_FOLLOW: usize = 201;
 const ID_RESET: usize = 202;
 const ID_POP: usize = 203;
+const ID_PLAN: usize = 204;
+const ID_AUTO: usize = 206;
+const ID_CHECK: usize = 207;
+const ID_REPO: usize = 208;
 // сообщения трекбара (WM_USER + n)
 const GETPOS: u32 = 0x400;
 const SETPOS: u32 = 0x405;
@@ -22,19 +27,20 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, status: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
 
 unsafe fn text(h: HWND, s: &str) { let _ = SetWindowTextW(h, &HSTRING::from(s)); }
-fn shown(i: usize, v: u32) -> String { if v == 0 { "нет".into() } else { let _ = i; format!("{v}%") } }
+fn shown(i: usize, v: u32) -> String { if v == 0 { "нет".into() } else { format!("{v}{}", SLIDERS[i].unit) } }
 
-pub unsafe fn open() {
+/// page: 0 настройки, 1 скины, 2 обновления
+pub unsafe fn open(page: usize) {
     let old = window();
-    if !old.is_invalid() { let _ = ShowWindow(old, SW_RESTORE); let _ = SetForegroundWindow(old); return; }
+    if !old.is_invalid() { show(page); let _ = ShowWindow(old, SW_RESTORE); let _ = SetForegroundWindow(old); return; }
     let hi: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-    let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES | ICC_STANDARD_CLASSES });
+    let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_TAB_CLASSES });
     let cls = w!("DriftCarPanel");
     RegisterClassW(&WNDCLASSW {
         lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: cls, hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as _),
@@ -43,7 +49,7 @@ pub unsafe fn open() {
     let dpi = GetDpiForSystem() as i32;
     let px = |v: i32| v * dpi / 96;
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    let mut r = RECT { left: 0, top: 0, right: px(700), bottom: px(376) };
+    let mut r = RECT { left: 0, top: 0, right: px(700), bottom: px(520) };
     let _ = AdjustWindowRectEx(&mut r, style, false, WINDOW_EX_STYLE(0));
     let mut wa = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
@@ -53,16 +59,42 @@ pub unsafe fn open() {
 
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, w!("Segoe UI"));
     let (body, bold) = (font(13, 400), font(14, 600));
+    let (page_now, pages) = (std::cell::Cell::new(9usize), RefCell::new(vec![]));
     let add = |c: PCWSTR, s: &str, st: u32, x: i32, y: i32, w: i32, h: i32, id: usize, f: HFONT| -> HWND {
         let v = CreateWindowExW(WINDOW_EX_STYLE(0), c, &HSTRING::from(s), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(st), px(x), px(y), px(w), px(h), win, HMENU(id as _), hi, None).unwrap_or_default();
         SendMessageW(v, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
+        pages.borrow_mut().push((v, page_now.get()));
         v
     };
     let (stat, btn, tab) = (w!("STATIC"), w!("BUTTON"), WS_TABSTOP.0);
     let mut ui = Ui { win, fonts: vec![body, bold], ..Default::default() };
-    let cols: [(i32, &[(&str, std::ops::Range<usize>)]); 2] = [(20, &[("Езда", 0..6)]), (365, &[("Дым", 6..9), ("Выхлоп", 9..11)])];
+    ui.tab = add(w!("SysTabControl32"), "", tab, 12, 8, 676, 27, 300, body);
+    for (i, t) in ["Настройки", "Скины", "Обновления"].iter().enumerate() {
+        let mut t: Vec<u16> = t.encode_utf16().chain([0]).collect();
+        let it = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(t.as_mut_ptr()), ..Default::default() };
+        SendMessageW(ui.tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&it as *const _ as isize));
+    }
+
+    // --- скины ---
+    page_now.set(1);
+    add(stat, "Отметь одну или несколько, машины разберут их по номерам. Наведи мышь, чтобы рассмотреть.", 0, 20, 46, 660, 20, 0, body);
+    super::gallery::register(hi);
+    add(w!("DriftCarGallery"), "", tab, 14, 70, 672, 440, 301, body);
+
+    // --- обновления ---
+    page_now.set(2);
+    add(stat, &format!("Версия {}", super::update::VERSION), 0, 20, 52, 400, 22, 0, bold);
+    ui.auto = add(btn, "Обновляться автоматически", tab | BS_AUTOCHECKBOX as u32, 20, 84, 260, 24, ID_AUTO, body);
+    add(stat, "Репозиторий на GitHub (владелец/имя или ссылка):", 0, 20, 126, 400, 20, 0, body);
+    ui.repo = add(w!("EDIT"), &settings::repo(), tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32, 20, 148, 420, 24, ID_REPO, body);
+    add(btn, "Проверить сейчас", tab, 20, 188, 160, 30, ID_CHECK, body);
+    ui.upd = add(stat, "", 0, 20, 236, 640, 44, 0, body);
+
+    // --- настройки ---
+    page_now.set(0);
+    let cols: [(i32, &[(&str, std::ops::Range<usize>)]); 2] = [(20, &[("Езда", 0..6), ("Компания", 11..13)]), (365, &[("Дым", 6..9), ("Выхлоп", 9..11)])];
     for (x, groups) in cols {
-        let mut y = 14;
+        let mut y = 46;
         for (title, range) in groups {
             add(stat, title, 0, x, y, 200, 22, 0, bold);
             y += 26;
@@ -72,9 +104,11 @@ pub unsafe fn open() {
                 add(stat, s.name, 0, x, y + 5, 124, 20, 0, body);
                 let b = add(w!("msctls_trackbar32"), s.name, tab | 0x10, x + 124, y, 150, 28, 100 + i, body); // 0x10 = без делений
                 SendMessageW(b, SETRANGE, WPARAM(1), LPARAM((s.min | s.max << 16) as isize));
-                SendMessageW(b, SETLINE, WPARAM(0), LPARAM(5));
-                SendMessageW(b, SETPAGE, WPARAM(0), LPARAM(20));
+                let few = s.max < 20;
+                SendMessageW(b, SETLINE, WPARAM(0), LPARAM(if few { 1 } else { 5 }));
+                SendMessageW(b, SETPAGE, WPARAM(0), LPARAM(if few { 1 } else { 20 }));
                 SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize));
+                ui.ids.push(i);
                 ui.bars.push(b);
                 ui.vals.push(add(stat, &shown(i, v), 0, x + 278, y + 5, 44, 20, 0, body));
                 y += 34;
@@ -82,12 +116,18 @@ pub unsafe fn open() {
             y += 10;
         }
     }
-    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 20, 258, 200, 24, ID_TOP, body);
-    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 286, 200, 24, ID_FOLLOW, body);
-    add(btn, "Пробный выстрел", tab, 365, 280, 150, 30, ID_POP, body);
-    add(btn, "Сбросить всё", tab, 527, 280, 128, 30, ID_RESET, body);
-    ui.status = add(stat, "", 0, 20, 328, 660, 40, 0, body);
+    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 20, 404, 200, 24, ID_TOP, body);
+    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 432, 200, 24, ID_FOLLOW, body);
+    // выбор режима: стоит вровень с группой «Компания»
+    add(stat, "Как катаются вместе", 0, 365, 286, 250, 22, 0, bold);
+    ui.plan = add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, 365, 314, 290, 220, ID_PLAN, body);
+    for p in PLANS { SendMessageW(ui.plan, 0x143, WPARAM(0), LPARAM(HSTRING::from(p.0).as_ptr() as isize)); }
+    add(btn, "Пробный выстрел", tab, 365, 420, 150, 30, ID_POP, body);
+    add(btn, "Сбросить всё", tab, 527, 420, 128, 30, ID_RESET, body);
+    ui.status = add(stat, "", 0, 20, 472, 660, 40, 0, body);
+    ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
+    show(page);
     sync();
     status();
     SetTimer(win, 1, 250, None);
@@ -95,34 +135,57 @@ pub unsafe fn open() {
     let _ = SetForegroundWindow(win);
 }
 
+/// Переключить вкладку.
+unsafe fn show(page: usize) {
+    let (tab, pages) = UI.with(|u| u.try_borrow().map(|u| (u.tab, u.pages.clone())).unwrap_or_default());
+    SendMessageW(tab, TCM_SETCURSEL, WPARAM(page), LPARAM(0));
+    for (h, p) in pages { if p != 9 { let _ = ShowWindow(h, if p == page { SW_SHOW } else { SW_HIDE }); } }
+}
+
+/// Запомнить репозиторий из поля ввода.
+unsafe fn take_repo() {
+    let h = UI.with(|u| u.try_borrow().map(|u| u.repo).unwrap_or_default());
+    if h.is_invalid() { return; }
+    let mut b = [0u16; 300];
+    let n = GetWindowTextW(h, &mut b) as usize;
+    if let Some(r) = super::update::clean_repo(&String::from_utf16_lossy(&b[..n])) {
+        if r != settings::repo() { *SET.repo.lock().unwrap() = r; settings::save(); }
+    }
+}
+
 /// Галочки могли поменять из меню трея.
 pub unsafe fn sync() {
-    let (top, follow) = UI.with(|u| u.try_borrow().map(|u| (u.top, u.follow)).unwrap_or_default());
+    let Some((top, follow, auto, plan, bars)) = UI.with(|u| u.try_borrow().ok().map(|u| (u.top, u.follow, u.auto, u.plan, u.ids.iter().copied().zip(u.bars.iter().copied().zip(u.vals.iter().copied())).collect::<Vec<_>>()))) else { return };
     if top.is_invalid() { return; }
     SendMessageW(top, BM_SETCHECK, WPARAM(SET.on_top.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(follow, BM_SETCHECK, WPARAM(SET.follow.load(Relaxed) as usize), LPARAM(0));
+    SendMessageW(auto, BM_SETCHECK, WPARAM(SET.auto_update.load(Relaxed) as usize), LPARAM(0));
+    SendMessageW(plan, 0x14E, WPARAM(SET.plan.load(Relaxed)), LPARAM(0));
+    for (i, (b, t)) in bars { let v = SET.vals[i].load(Relaxed); SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize)); text(t, &shown(i, v)); }
 }
 
 unsafe fn status() {
     let s = match SET.heard.load(Relaxed) {
         SILENT => "Музыка: не слышу. Если она играет, значит, звук до машинки не доходит.".to_string(),
-        v => format!("Музыка: слышу, накал {v}%.{}", if SET.follow.load(Relaxed) { " Машинка едет за курсором, поэтому сама не катается." } else { "" }),
+        v => format!("Музыка: слышу, накал {v}%.{}", if SET.follow.load(Relaxed) { " Включено «Ехать за курсором», поэтому сами не катаются." } else { "" }),
     };
-    let h = UI.with(|u| u.try_borrow().map(|u| u.status).unwrap_or_default());
-    if h.is_invalid() { return; }
-    let mut b = [0u16; 256];
-    let n = GetWindowTextW(h, &mut b) as usize;
-    if String::from_utf16_lossy(&b[..n]) != s { text(h, &s); }
+    let (h, upd) = UI.with(|u| u.try_borrow().map(|u| (u.status, u.upd)).unwrap_or_default());
+    for (h, s) in [(h, s), (upd, super::update::status())] {
+        if h.is_invalid() { return; }
+        let mut b = [0u16; 256];
+        let n = GetWindowTextW(h, &mut b) as usize;
+        if String::from_utf16_lossy(&b[..n]) != s { text(h, &s); }
+    }
 }
 
 unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_HSCROLL => {
             let bar = HWND(l.0 as _);
-            let hit = UI.with(|u| u.try_borrow().ok().and_then(|u| u.bars.iter().position(|b| *b == bar).map(|i| (i, u.vals[i]))));
+            let hit = UI.with(|u| u.try_borrow().ok().and_then(|u| u.bars.iter().position(|b| *b == bar).map(|i| (u.ids[i], u.vals[i]))));
             if let Some((i, lab)) = hit {
                 let mut v = SendMessageW(bar, GETPOS, WPARAM(0), LPARAM(0)).0 as u32;
-                if v.abs_diff(100) <= 3 { v = 100; } // около середины прилипает к исходному значению
+                if SLIDERS[i].max > 20 && v.abs_diff(100) <= 3 { v = 100; } // около середины прилипает к исходному значению
                 settings::put(i, v);
                 text(lab, &shown(i, v));
                 if wp.0 & 0xffff == 8 { settings::save(); } // отпустили
@@ -133,24 +196,32 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
             match wp.0 & 0xffff {
                 ID_TOP => { SET.on_top.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
+                ID_AUTO => { SET.auto_update.fetch_xor(true, Relaxed); settings::save(); sync(); }
+                ID_CHECK => { take_repo(); super::update::check_now(); status(); }
+                ID_PLAN if wp.0 >> 16 & 0xffff == 1 => {
+                    let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
+                    if k >= 0 { SET.plan.store((k as usize).min(PLANS.len() - 1), Relaxed); settings::save(); }
+                }
                 ID_POP => SET.test_pop.store(true, Relaxed),
                 ID_RESET => {
-                    let all = UI.with(|u| { let u = u.borrow(); u.bars.iter().copied().zip(u.vals.iter().copied()).collect::<Vec<_>>() });
-                    for (i, (b, t)) in all.into_iter().enumerate() {
-                        settings::put(i, 100);
-                        SendMessageW(b, SETPOS, WPARAM(1), LPARAM(100));
-                        text(t, &shown(i, 100));
-                    }
+                    for (i, s) in SLIDERS.iter().enumerate() { settings::put(i, s.def); }
                     settings::save();
+                    sync();
                 }
                 2 => { let _ = DestroyWindow(h); } // Esc
                 _ => {}
             }
             LRESULT(0)
         }
+        WM_NOTIFY => {
+            let n = &*(l.0 as *const NMHDR);
+            if n.code == TCN_SELCHANGE { show(SendMessageW(n.hwndFrom, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize); }
+            LRESULT(0)
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize),
         WM_TIMER => { status(); LRESULT(0) }
         WM_DESTROY => {
+            take_repo();
             settings::save();
             let u = UI.with(|u| std::mem::take(&mut *u.borrow_mut()));
             for f in u.fonts { let _ = DeleteObject(f); }

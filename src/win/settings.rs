@@ -1,15 +1,16 @@
 //! Настройки: простой текстовый файл в %APPDATA%\DriftCar.
 use std::path::PathBuf;
-use driftcar::sim::Tune;
+use driftcar::{sim::Tune, skins::SKINS};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::core::w;
 use windows::Win32::System::Registry::*;
 
-pub struct Slider { pub key: &'static str, pub name: &'static str, pub min: u32, pub max: u32 }
-const fn sl(key: &'static str, name: &'static str, min: u32, max: u32) -> Slider { Slider { key, name, min, max } }
+pub struct Slider { pub key: &'static str, pub name: &'static str, pub min: u32, pub max: u32, pub def: u32, pub unit: &'static str }
+const fn sl(key: &'static str, name: &'static str, min: u32, max: u32) -> Slider { Slider { key, name, min, max, def: 100, unit: "%" } }
 
 /// Ползунки в процентах; 100 = как задумано. Порядок = порядок в окне.
-pub const SLIDERS: [Slider; 11] = [
+pub const SLIDERS: [Slider; 13] = [
     sl("size_pct", "Размер машинки", 50, 200),
     sl("aggr", "Реакция на музыку", 40, 200),
     sl("speed", "Скорость", 50, 170),
@@ -21,23 +22,30 @@ pub const SLIDERS: [Slider; 11] = [
     sl("smoke_life", "Как долго висит", 40, 200),
     sl("fire", "Размер вспышки", 0, 200),
     sl("fire_rate", "Частота выстрелов", 0, 200),
+    Slider { key: "cars", name: "Сколько машин", min: 1, max: 6, def: 3, unit: "" },
+    sl("dist", "Дистанция в строю", 80, 200),
 ];
 pub const SIZE: usize = 0;
 pub const AGGR: usize = 1;
 pub const MARKS: usize = 5;
+pub const CARS: usize = 11;
+pub const DIST: usize = 12;
 
 pub const SILENT: u32 = u32::MAX;
 pub struct Settings {
     pub on_top: AtomicBool, pub paused: AtomicBool, pub quit: AtomicBool, pub follow: AtomicBool,
-    pub color: AtomicUsize, pub skin: AtomicUsize,
+    pub plan: AtomicUsize, pub auto_update: AtomicBool,
+    pub skins: Mutex<Vec<usize>>, pub skins_rev: AtomicU32, // номер растёт при каждой смене скинов
+    pub repo: Mutex<String>,
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
 }
 pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
-    color: AtomicUsize::new(0), skin: AtomicUsize::new(0),
-    vals: [const { AtomicU32::new(100) }; SLIDERS.len()], test_pop: AtomicBool::new(false), heard: AtomicU32::new(SILENT),
+    plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
+    skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -46,18 +54,33 @@ pub fn tune() -> Tune {
     Tune { speed: val(2), drift: val(3), weight: val(4), smoke: val(6), smoke_dens: val(7), smoke_life: val(8), fire: val(9), fire_rate: val(10) }
 }
 
+/// Репозиторий, из которого обновляться. Сборка на GitHub сама вшивает свой адрес.
+pub fn repo() -> String {
+    let r = SET.repo.lock().unwrap().clone();
+    if r.is_empty() { option_env!("DRIFTCAR_REPO").unwrap_or("").to_string() } else { r }
+}
+pub fn skins() -> Vec<usize> { SET.skins.lock().unwrap().clone() }
+pub fn set_skins(v: Vec<usize>) { if !v.is_empty() { *SET.skins.lock().unwrap() = v; SET.skins_rev.fetch_add(1, Relaxed); } }
+fn skin_id(k: &str) -> Option<usize> { SKINS.iter().position(|s| s.key == k) }
+
 fn path() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("APPDATA")?).join("DriftCar").join("settings.txt")) }
 
 pub fn load() {
-    let Some(t) = path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+    let t = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let (mut old_skin, mut old_color) = (0, 0);
     for l in t.lines() {
         let Some((k, v)) = l.split_once('=') else { continue };
-        let (k, Ok(n)) = (k.trim(), v.trim().parse::<usize>()) else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        if k == "skins" { set_skins(v.split(',').filter_map(skin_id).collect()); continue; }
+        if k == "repo" { if let Some(r) = super::update::clean_repo(v) { *SET.repo.lock().unwrap() = r; } continue; }
+        let Ok(n) = v.parse::<usize>() else { continue };
         match k {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
-            "color" => SET.color.store(n.min(driftcar::car3d::COLORS.len() - 1), Relaxed),
+            "color" => old_color = n.min(5),
+            "auto_update" => SET.auto_update.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
-            "skin" => SET.skin.store(n.min(1), Relaxed),
+            "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),
+            "skin" => old_skin = n,
             // настройки прошлых версий переводим в ползунки
             "size" => put(SIZE, [72, 100, 142][n.min(2)]),
             "mood" => put(AGGR, [60, 100, 150][n.min(2)]),
@@ -65,12 +88,19 @@ pub fn load() {
             _ => if let Some(i) = SLIDERS.iter().position(|s| s.key == k) { put(i, n.min(9999) as u32) },
         }
     }
+    if skins().is_empty() { // впервые: прежняя машина плюс две новые
+        let mine = if old_skin == 1 { skin_id("toon_teal").unwrap() + old_color } else { 0 };
+        set_skins([Some(mine), skin_id("niva_blue"), skin_id("bus_bread")].into_iter().flatten().collect());
+    }
 }
 
 pub fn save() {
     let Some(p) = path() else { return };
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    let mut t = format!("on_top={}\ncolor={}\nskin={}\nfollow={}\n", SET.on_top.load(Relaxed) as u8, SET.color.load(Relaxed), SET.skin.load(Relaxed), SET.follow.load(Relaxed) as u8);
+    let keys: Vec<_> = skins().iter().map(|i| SKINS[*i].key).collect();
+    let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
+    let r = SET.repo.lock().unwrap().clone();
+    if !r.is_empty() { t += &format!("repo={r}\n"); }
     for (i, s) in SLIDERS.iter().enumerate() { t += &format!("{}={}\n", s.key, SET.vals[i].load(Relaxed)); }
     let _ = std::fs::write(p, t);
 }

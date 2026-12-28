@@ -1,9 +1,15 @@
-//! Машина с картинки, вид строго сверху. Спрайт лежит в assets/car_top.rgba (нос вправо, премультиплицированный RGBA).
+//! Машина с картинки (PNG, нос вправо), вид строго сверху.
 use crate::car3d::{Pose, Sprite};
+use crate::skins::{Look, CORVETTE, CORVETTE_PAINT};
 
-const W: usize = 576;
-const H: usize = 278;
-static DATA: &[u8] = include_bytes!("../assets/car_top.rgba");
+/// PNG -> (ширина, высота, RGBA)
+fn decode(d: &[u8]) -> (usize, usize, Vec<u8>, usize) {
+    let mut r = png::Decoder::new(std::io::Cursor::new(d)).read_info().expect("png");
+    let mut b = vec![0; r.output_buffer_size().expect("png")];
+    let i = r.next_frame(&mut b).expect("png");
+    let ch = i.color_type.samples();
+    (i.width as usize, i.height as usize, b, ch)
+}
 
 struct Mip { w: usize, h: usize, px: Vec<[f32; 4]> }
 impl Mip {
@@ -19,15 +25,29 @@ impl Mip {
     }
 }
 
-pub struct TopCar { mips: Vec<Mip> }
+pub struct TopCar { mips: Vec<Mip>, flat: bool }
 
 fn bump(x: f32, a: f32, b: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl TopCar {
-    pub fn new() -> Self {
-        assert_eq!(DATA.len(), W * H * 4);
-        let px = DATA.chunks_exact(4).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]).collect();
-        let mut mips = vec![Mip { w: W, h: H, px }];
+    pub fn new(look: &Look) -> Self {
+        let (data, paint) = match look { Look::Png(d) => (*d, None), Look::Corvette(c) => (CORVETTE, Some(*c)), Look::Toon(_) => (CORVETTE, None) };
+        let (w, h, d, _) = decode(data);
+        let mut px: Vec<[f32; 4]> = d.chunks_exact(4).map(|c| { let a = c[3] as f32 / 255.0; [c[0] as f32 * a, c[1] as f32 * a, c[2] as f32 * a, c[3] as f32] }).collect();
+        if let Some(q) = paint {
+            // карта покраски: (сколько краски, блик, что красить). Стёкла, фонари и значок не трогаются
+            let (_, _, m, n) = decode(CORVETTE_PAINT);
+            for (o, p) in px.iter_mut().zip(m.chunks_exact(n)) {
+                let (base, hi, m) = (p[0] as f32 / 200.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
+                for k in 0..3 {
+                    let v = q[k] * 255.0 * base;
+                    o[k] = o[k] * (1.0 - m) + (v + (255.0 - v) * hi).min(255.0) * o[3] / 255.0 * m;
+                }
+            }
+        }
+        // отдельные колёса нужны только машине, нарисованной строго сверху
+        let flat = !matches!(look, Look::Png(d) if !std::ptr::eq(d.as_ptr(), CORVETTE.as_ptr()));
+        let mut mips = vec![Mip { w, h, px }];
         while mips.last().unwrap().w > 20 {
             let m = mips.last().unwrap();
             let (w, h) = (m.w.div_ceil(2), m.h.div_ceil(2));
@@ -38,7 +58,7 @@ impl TopCar {
             }}}
             mips.push(Mip { w, h, px });
         }
-        TopCar { mips }
+        TopCar { mips, flat }
     }
 
     pub fn sprite_size(scale: f32) -> usize { ((scale * 2.7) as usize + 8) / 2 * 2 }
@@ -51,7 +71,7 @@ impl TopCar {
         let c0 = size as f32 / 2.0;
         let (sn, cs) = pose.heading.sin_cos();
         let level = |tex_per_px: f32| (tex_per_px.max(1.0).log2().round() as usize).min(self.mips.len() - 1);
-        let half = W as f32 / 2.0; // пикселей спрайта на половину длины
+        let half = self.mips[0].w as f32 / 2.0; // пикселей спрайта на половину длины
         let main = &self.mips[level(half / scale / 1.6)];
         let blur = &self.mips[level(half / scale * 7.0)];
         let (ss, cc) = pose.steer.sin_cos();
@@ -74,13 +94,19 @@ impl TopCar {
             for (ox, oy) in O {
                 let (a, b) = (px + ox, py + oy);
                 let (lx, ly) = ((a * cs + b * sn) / scale / grow, (-a * sn + b * cs) / scale / grow);
-                let h = 0.25 + 0.75 * bump(lx, -0.95, -0.45) * (1.0 - bump(lx, 0.0, 0.42)) * (1.0 - bump(ly.abs(), 0.22, 0.42));
+                let h = if !self.flat { 0.4 } else { 0.25 + 0.75 * bump(lx, -0.95, -0.45) * (1.0 - bump(lx, 0.0, 0.42)) * (1.0 - bump(ly.abs(), 0.22, 0.42)) };
                 let k = main.w as f32 / 2.0;
-                let mut c = main.at((lx - tx * h) * k + main.w as f32 / 2.0, (ly + ty * h) * k + main.h as f32 / 2.0);
+                let (u, v) = ((lx - tx * h) * k + main.w as f32 / 2.0, (ly + ty * h) * k);
+                let mid = main.h as f32 / 2.0;
+                let mut c = if self.flat || pose.flip > 0.98 { main.at(u, mid + v) } else if pose.flip < -0.98 { main.at(u, mid - v) } else {
+                    let (p, q, w) = (main.at(u, mid + v), main.at(u, mid - v), pose.flip * 0.5 + 0.5);
+                    std::array::from_fn(|k| q[k] + (p[k] - q[k]) * w)
+                };
                 if c[3] < 254.0 {
                     // под кузовом: вывернутые передние колёса и свет стоп-сигналов
                     let mut under = [0.0f32; 4];
                     for (wx, turn) in [(0.50f32, true), (-0.60, false)] {
+                        if !self.flat { break; }
                         let (dx, dy) = (lx - wx, ly - 0.385 * ly.signum());
                         let (dx, dy) = if turn { (dx * cc + dy * ss, -dx * ss + dy * cc) } else { (dx, dy) };
                         if dx.abs() < 0.175 && dy.abs() < 0.066 { let g = if (dx * 26.0).sin() > 0.55 { 52.0 } else { 27.0 }; under = [g, g, g + 3.0, 255.0]; }

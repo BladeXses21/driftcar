@@ -1,7 +1,7 @@
 //! Дым и огонь.
 //! Дым копится как плотность на грубой сетке, затем превращается в непрозрачность по закону поглощения
 //! и слегка подсвечивается с одной стороны. Поэтому клубы сливаются, а не выглядят кружками.
-use crate::scene::{over, premul, IRect};
+use crate::scene::{over, premul, Band, IRect};
 use crate::sim::{Flame, Sim, Spark};
 
 const TS: usize = 64;
@@ -56,22 +56,24 @@ impl Fx {
     }
 
     /// Собрать плотность. Возвращает область экрана, которую займёт дым.
-    pub fn prepare(&mut self, sim: &Sim, sw: usize, sh: usize) -> IRect {
+    pub fn prepare(&mut self, cars: &[Sim], sw: usize, sh: usize, mut mark: impl FnMut(f32, f32, f32, f32)) -> IRect {
         let mut b = IRect::EMPTY;
-        for p in &sim.smoke {
-            let (x, y, r) = (p.x, p.y * sim.ky - p.z * sim.kz, p.radius());
-            b.add(x - r, y - r, x + r, y + r);
-        }
         self.w = 0;
+        let q = (cars[0].scale / 15.0).max(3.0); self.q = q;
+        for sim in cars { for p in &sim.smoke {
+            let (x, y, r) = (p.x, p.y * sim.ky - p.z * sim.kz, p.radius());
+            let r = r + q * 2.6;
+            b.add(x - r, y - r, x + r, y + r);
+            mark(x - r, y - r, x + r, y + r);
+        }}
         let b = b.clip(sw, sh);
         if b.is_empty() { return b; }
-        let q = (sim.scale / 15.0).max(3.0); self.q = q;
         // сетка привязана к экрану, иначе дым мерцает при движении границ
         self.x0 = (b.x0 as f32 / q).floor() as i32 - 2; self.y0 = (b.y0 as f32 / q).floor() as i32 - 2;
         self.w = ((b.x1 as f32 / q).ceil() as i32 + 3 - self.x0) as usize; self.h = ((b.y1 as f32 / q).ceil() as i32 + 3 - self.y0) as usize;
         let (w, h) = (self.w, self.h);
         self.d.clear(); self.d.resize(w * h, 0.0);
-        for p in &sim.smoke {
+        for sim in cars { for p in &sim.smoke {
             let r = p.radius() / q;
             let (cx, cy) = (p.x / q - self.x0 as f32, (p.y * sim.ky - p.z * sim.kz) / q - self.y0 as f32);
             let (sn, cs) = p.rot.sin_cos();
@@ -95,7 +97,7 @@ impl Fx {
                     }
                 }
             }
-        }
+        }}
         self.img.clear(); self.img.resize(w * h, [0.0; 2]);
         for y in 1..h - 1 { for x in 1..w - 1 {
             let i = y * w + x;
@@ -111,10 +113,11 @@ impl Fx {
     }
 
     /// Нанести дым. `cover(x, y)` — непрозрачность машины: над ней дым реже, чтобы её было видно.
-    pub fn draw_smoke(&self, buf: &mut [u32], sw: usize, area: IRect, car: IRect, cover: impl Fn(i32, i32) -> u32, glow: Option<[f32; 3]>) {
+    pub fn draw_smoke(&self, out: &mut Band, area: IRect, cars: &[IRect], cover: impl Fn(usize, i32, i32) -> u32, glow: &[[f32; 3]]) {
         if self.w == 0 { return; }
         let q = self.q;
         let w = self.w;
+        let area = out.clip(area);
         for y in area.y0..area.y1 {
             let gy = (y as f32 + 0.5) / q - 0.5 - self.y0 as f32;
             if gy < 0.0 || gy as usize + 1 >= self.h { continue; }
@@ -137,19 +140,19 @@ impl Fx {
                 // дальше всё линейно по x, считаем приращениями и сразу в шкале 0..255
                 let (mut al, mut li) = ((l[0] + (r[0] - l[0]) * u0) * 255.0, (l[1] + (r[1] - l[1]) * u0) * 255.0);
                 let (da, dl) = ((r[0] - l[0]) * k * 255.0, (r[1] - l[1]) * k * 255.0);
-                let row = &mut buf[y as usize * sw + x as usize..y as usize * sw + end as usize];
+                let row = out.row(y, x, end);
                 let dr = &self.dith[((y & 63) << 6) as usize..][..64];
-                let near = y >= car.y0 && y < car.y1 && end > car.x0 && x < car.x1;
+                let near = cars.iter().any(|car| y >= car.y0 && y < car.y1 && end > car.x0 && x < car.x1);
                 for (n, d) in row.iter_mut().enumerate() {
                     let px = x + n as i32;
                     let (mut a1, mut l1) = (al, li);
                     al += da; li += dl;
                     if a1 < 0.7 { continue; }
-                    if near { let cv = cover(px, y); if cv > 0 { let k = 1.0 - 0.62 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
+                    if near { let cv = (0..cars.len()).map(|n| cover(n, px, y)).max().unwrap_or(0); if cv > 0 { let k = 1.0 - 0.62 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
                     let dith = dr[(px & 63) as usize] + 0.5;
                     let a8 = (a1 + dith) as u32;
-                    if let Some([ex, ey, p]) = glow { // вспышка подсвечивает дым изнутри
-                        let g = p / (1.0 + ((px as f32 - ex).powi(2) + (y as f32 - ey).powi(2)) / (q * q * 190.0));
+                    if !glow.is_empty() { // вспышки подсвечивают дым изнутри
+                        let g = glow.iter().map(|[ex, ey, p]| p / (1.0 + ((px as f32 - ex).powi(2) + (y as f32 - ey).powi(2)) / (q * q * 190.0))).sum::<f32>().min(1.3);
                         let c8 = |v: f32| ((v + dith).max(0.0) as u32).min(a8);
                         over(d, a8 << 24 | c8(l1 * 0.985 + a1 * g * 0.30) << 16 | c8(l1 * 0.99 * (1.0 - 0.25 * g)) << 8 | c8(l1 * (1.0 - 0.62 * g)));
                     } else {
@@ -180,33 +183,33 @@ impl Fx {
         Some([f.x - cs * d, (f.y - sn * d) * sim.ky - 0.2 * sim.kz * sim.scale, p.min(1.3)])
     }
 
-    pub fn fire_bounds(sim: &Sim, b: &mut IRect) {
-        if let Some([x, y, p]) = Self::flash(sim) { let r = sim.scale * (4.2 * p.max(1.0)); b.add(x - r, y - r, x + r, y + r); }
-        for f in &sim.flames { let (r, sy) = (sim.scale * f.power.sqrt() * 2.2, f.y * sim.ky); b.add(f.x - r, sy - r, f.x + r, sy + r); }
-        for p in &sim.sparks { b.add(p.x.min(p.px) - 4.0, p.y.min(p.py) * sim.ky - 4.0 - sim.scale * 0.2, p.x.max(p.px) + 4.0, p.y.max(p.py) * sim.ky + 4.0); }
+    pub fn fire_bounds(sim: &Sim, mut add: impl FnMut(f32, f32, f32, f32)) {
+        if let Some([x, y, p]) = Self::flash(sim) { let r = sim.scale * 3.5 * p.max(1.0); add(x - r, y - r, x + r, y + r); }
+        for f in &sim.flames { let (r, sy) = (sim.scale * f.power.sqrt() * 2.2, f.y * sim.ky); add(f.x - r, sy - r, f.x + r, sy + r); }
+        for p in &sim.sparks { add(p.x.min(p.px) - 4.0, p.y.min(p.py) * sim.ky - 4.0 - sim.scale * 0.2, p.x.max(p.px) + 4.0, p.y.max(p.py) * sim.ky + 4.0); }
     }
 
     /// Отсвет на «земле», рисуется под машиной.
-    pub fn draw_glow(&self, buf: &mut [u32], w: usize, h: usize, sim: &Sim) {
+    pub fn draw_glow(&self, out: &mut Band, sim: &Sim) {
         let Some([ex, ey, p]) = Self::flash(sim) else { return };
         let r = sim.scale * 2.7 * p.min(1.25);
         let mut q = IRect::EMPTY; q.add(ex - r, ey - r, ex + r, ey + r);
-        let q = q.clip(w, h);
+        let q = out.clip(q);
         for y in q.y0..q.y1.max(q.y0) { for x in q.x0..q.x1 {
             let d = ((x as f32 + 0.5 - ex).powi(2) + ((y as f32 + 0.5 - ey) / sim.ky).powi(2)).sqrt() / r;
             if d >= 1.0 { continue; }
             let a = (1.0 - d).powi(2) * 0.55 * p.min(1.0) * 255.0 + self.dith[((y & 63) << 6 | x & 63) as usize];
-            if a > 0.0 { over(&mut buf[y as usize * w + x as usize], premul([255, 128, 34], a as u32)); }
+            if a > 0.0 { over(out.px(x, y), premul([255, 128, 34], a as u32)); }
         }}
     }
 
-    pub fn draw_fire(&self, buf: &mut [u32], w: usize, h: usize, sim: &Sim) {
-        for f in &sim.flames { self.flame(buf, w, h, sim, f); }
-        for p in &sim.sparks { spark(buf, w, h, sim, p); }
+    pub fn draw_fire(&self, out: &mut Band, sim: &Sim) {
+        for f in &sim.flames { self.flame(out, sim, f); }
+        for p in &sim.sparks { spark(out, sim, p); }
     }
 
     /// Вспышка как у дульного среза: хлопок у трубы, дальше широкий клуб огня отрывается, раздувается и рвётся.
-    fn flame(&self, buf: &mut [u32], w: usize, h: usize, sim: &Sim, f: &Flame) {
+    fn flame(&self, out: &mut Band, sim: &Sim, f: &Flame) {
         let t = (f.age / f.life).clamp(0.0, 1.0);
         let k = sim.scale * f.power.sqrt() * 1.05;
         let (sn, cs) = f.th.sin_cos();
@@ -221,7 +224,7 @@ impl Fx {
             let (x, y) = (f.x - cs * a - sn * b, (f.y - sn * a + cs * b) * sim.ky - lift);
             q.add(x - 1.0, y - 1.0, x + 1.0, y + 1.0);
         }
-        let q = q.clip(w, h);
+        let q = out.clip(q);
         for y in q.y0..q.y1.max(q.y0) { for x in q.x0..q.x1 {
             let (dx, dy) = (x as f32 + 0.5 - f.x, (y as f32 + 0.5 + lift) / sim.ky - f.y);
             let (u, v) = (-(dx * cs + dy * sn) / k, (-dx * sn + dy * cs) / k);
@@ -246,7 +249,7 @@ impl Fx {
             let c = if heat < 0.40 { mix([196.0, 38.0, 8.0], [255.0, 116.0, 14.0], sstep(0.1, 0.40, heat)) }
                 else if heat < 0.70 { mix([255.0, 116.0, 14.0], [255.0, 212.0, 70.0], (heat - 0.40) / 0.30) }
                 else { mix([255.0, 212.0, 70.0], [255.0, 252.0, 232.0], ((heat - 0.70) / 0.25).min(1.0)) };
-            over(&mut buf[y as usize * w + x as usize], premul([c[0] as u32, c[1] as u32, c[2] as u32], (a * 250.0) as u32));
+            over(out.px(x, y), premul([c[0] as u32, c[1] as u32, c[2] as u32], (a * 250.0) as u32));
         }}
     }
 }
@@ -254,20 +257,20 @@ impl Fx {
 /// Сколько света даёт вспышка: максимум сразу, потом быстро гаснет.
 fn light(f: &Flame) -> f32 { f.power * (1.0 - f.age / f.life).max(0.0).powf(0.8) }
 
-fn spark(buf: &mut [u32], w: usize, h: usize, sim: &Sim, p: &Spark) {
+fn spark(out: &mut Band, sim: &Sim, p: &Spark) {
     let u = p.age / p.life;
     let r = (sim.scale * 0.020).max(0.9) * (1.0 - 0.5 * u);
     let lift = 0.2 * sim.kz * sim.scale;
     let (ax, ay, bx, by) = (p.px, p.py * sim.ky - lift, p.x, p.y * sim.ky - lift);
     let mut q = IRect::EMPTY;
     q.add(ax.min(bx) - r - 1.0, ay.min(by) - r - 1.0, ax.max(bx) + r + 1.0, ay.max(by) + r + 1.0);
-    let q = q.clip(w, h);
+    let q = out.clip(q);
     let (dx, dy) = (bx - ax, by - ay);
     let l2 = (dx * dx + dy * dy).max(1e-6);
     for y in q.y0..q.y1.max(q.y0) { for x in q.x0..q.x1 {
         let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
         let k = ((px * dx + py * dy) / l2).clamp(0.0, 1.0);
         let c = (r + 0.5 - (px - dx * k).hypot(py - dy * k)).clamp(0.0, 1.0) * (1.0 - u * u);
-        if c > 0.0 { over(&mut buf[y as usize * w + x as usize], premul([255, (235.0 - 120.0 * u) as u32, (150.0 - 120.0 * u) as u32], (c * 255.0) as u32)); }
+        if c > 0.0 { over(out.px(x, y), premul([255, (235.0 - 120.0 * u) as u32, (150.0 - 120.0 * u) as u32], (c * 255.0) as u32)); }
     }}
 }

@@ -131,9 +131,10 @@ pub struct Pose {
     pub squash: f32, pub lift: f32,
     pub lights: f32, pub brake: f32,
     pub color: [f32; 3],
+    pub flip: f32, // 1 = как нарисовано, -1 = отражена: нарисованный борт всегда обращён вниз экрана
 }
 impl Default for Pose {
-    fn default() -> Self { Pose { heading: 0.4, roll: 0.0, pitch: 0.0, steer: 0.0, spin: 0.0, squash: 1.0, lift: 0.0, lights: 1.0, brake: 0.0, color: COLORS[0].1 } }
+    fn default() -> Self { Pose { heading: 0.4, roll: 0.0, pitch: 0.0, steer: 0.0, spin: 0.0, squash: 1.0, lift: 0.0, lights: 1.0, brake: 0.0, color: COLORS[0].1, flip: 1.0 } }
 }
 
 pub const COLORS: [(&str, [f32; 3]); 6] = [
@@ -149,6 +150,7 @@ pub const COLORS: [(&str, [f32; 3]); 6] = [
 pub struct Sprite { pub size: usize, pub argb: Vec<u32>, pub shadow: Vec<u8> }
 
 pub struct CarRenderer {
+    pub cam: (f32, f32), // наклон камеры
     meshes: Vec<Mesh>, wheel: Mesh,
     z: Vec<f32>, id: Vec<u8>, col: Vec<[f32; 3]>, gb: Vec<(u32, f32, f32)>, tris: Vec<(Part, [(V3, V3); 3])>, sh: Vec<u8>, dil: Vec<u8>,
 }
@@ -223,13 +225,14 @@ impl CarRenderer {
         ], 30, 0.50, 0.24);
         let mut meshes = vec![body, cabin, boxy(Part::Wing, [-0.93, 0.0, 0.755], [0.10, 0.50, 0.022])];
         for s in [-1.0, 1.0] { meshes.push(boxy(Part::Wing, [-0.88, 0.32 * s, 0.63], [0.05, 0.022, 0.10])); }
-        CarRenderer { meshes, wheel: wheel(), z: vec![], id: vec![], col: vec![], gb: vec![], tris: vec![], sh: vec![], dil: vec![] }
+        CarRenderer { cam: (KY, KZ), meshes, wheel: wheel(), z: vec![], id: vec![], col: vec![], gb: vec![], tris: vec![], sh: vec![], dil: vec![] }
     }
 
     /// Сторона квадрата картинки в пикселях для масштаба `scale` (пикселей на половину длины машины).
     pub fn sprite_size(scale: f32) -> usize { ((scale * 2.9) as usize + 8) / 2 * 2 }
 
     pub fn render(&mut self, pose: &Pose, scale: f32, out: &mut Sprite) {
+        let (ky, kz) = self.cam;
         let size = Self::sprite_size(scale);
         let w = size * SS;
         for v in [&mut self.id, &mut self.dil] { v.clear(); v.resize(w * w, 0); }
@@ -276,13 +279,13 @@ impl CarRenderer {
                 let mut g = yaw(wp);
                 let n = yaw(wn);
                 g[2] += pose.lift;
-                verts.push((*p, n, [c0 + g[0] * s, c0 + (g[1] * KY - (g[2] - 0.35) * KZ) * s], g[1] * KZ + g[2] * KY));
+                verts.push((*p, n, [c0 + g[0] * s, c0 + (g[1] * ky - (g[2] - 0.35) * kz) * s], g[1] * kz + g[2] * ky));
                 // тень хранится отдельно, ниже
                 let _ = g;
             }
             for t in &m.t {
                 let (a, b, c) = (&verts[t[0]], &verts[t[1]], &verts[t[2]]);
-                let facing = |v: &(V3, V3, [f32; 2], f32)| v.1[1] * KZ + v.1[2] * KY < 0.0;
+                let facing = |v: &(V3, V3, [f32; 2], f32)| v.1[1] * kz + v.1[2] * ky < 0.0;
                 if !(facing(a) && facing(b) && facing(c)) {
                     let id = self.tris.len() as u32;
                     self.tris.push((m.part, [(a.0, a.1), (b.0, b.1), (c.0, c.1)]));
@@ -297,9 +300,9 @@ impl CarRenderer {
                 let g = |v: &(V3, V3, [f32; 2], f32)| -> [f32; 2] {
                     // высота восстановлена из экранных координат и глубины
                     let sy = (v.2[1] - c0) / s;
-                    let gy = (sy - 0.35 * KZ + v.3 * KZ / KY) / (KY + KZ * KZ / KY);
-                    let gz = (v.3 - gy * KZ) / KY;
-                    [v.2[0] + (gz * 0.30 + 0.02) * s, c0 + ((gy + gz * 0.12) * KY + 0.35 * KZ) * s]
+                    let gy = (sy - 0.35 * kz + v.3 * kz / ky) / (ky + kz * kz / ky);
+                    let gz = (v.3 - gy * kz) / ky;
+                    [v.2[0] + (gz * 0.30 + 0.02) * s, c0 + ((gy + gz * 0.12) * ky + 0.35 * kz) * s]
                 };
                 let shb = &mut self.sh;
                 let h = |v: [f32; 2]| [v[0] / SS as f32, v[1] / SS as f32];
@@ -308,7 +311,7 @@ impl CarRenderer {
         }
 
         // закраска: каждый видимый пиксель ровно один раз
-        let half = norm([light[0], light[1] + KZ, light[2] + KY]);
+        let half = norm([light[0], light[1] + kz, light[2] + ky]);
         for i in 0..w * w {
             if self.id[i] == 0 { continue; }
             let (t, u, v) = self.gb[i];

@@ -1,5 +1,5 @@
 //! Проверка без Windows: кадры в PPM.
-use driftcar::{audio::*, car3d::*, scene::*, sim::*};
+use driftcar::{audio::*, car3d::*, scene::*, sim::*, world::*};
 use std::io::Write;
 fn save(path: &str, w: usize, h: usize, buf: &[u32], bg: impl Fn(usize, usize) -> [u32; 3]) {
     let mut o = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -27,14 +27,42 @@ fn main() {
             save(&a[2], w, h, &buf, bg);
         }
         "icon" => {
-            let (n, b) = Scene::icon(true, COLORS[0].1, 256);
-            let mut o = vec![]; for p in b { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
-            std::fs::write(&a[2], o).unwrap(); eprintln!("{n}");
+            let mut o = vec![]; for p in driftcar::skins::Art::icon(0, 256) { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
+            std::fs::write(&a[2], o).unwrap();
         }
         "audio" => { // сырой f32 mono 48k -> интенсивность раз в секунду
             let d = std::fs::read(&a[2]).unwrap(); let mut an = Analyzer::new(48000.0); let mut b0 = 0;
             for (i, c) in d.chunks_exact(4).enumerate() { an.push(f32::from_le_bytes(c.try_into().unwrap()));
                 if i % 96000 == 95999 { println!("{:>3}s I={:.2} beats/s={:.1} drops={} silent={}", i/48000+1, an.out.intensity, (an.out.beats-b0) as f32/2.0, an.out.drops, an.out.silent); b0 = an.out.beats; } }
+        }
+        "group" => { // group music out plan n scale top shots...: держат ли строй, не врезаются ли
+            let d = std::fs::read(&a[2]).unwrap(); let (w, h) = (1920usize, 1040usize);
+            let (plan, n, sc, top): (usize, usize, f32, bool) = (a[4].parse().unwrap(), a[5].parse().unwrap(), a[6].parse().unwrap(), a[7] == "1");
+            let shots: Vec<usize> = a[8..].iter().map(|s| (s.parse::<f32>().unwrap() * 60.0) as usize).collect();
+            let mut an = Analyzer::new(48000.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(4242)); wd.set_count(n); wd.plan = plan; wd.set_tune(Tune::default());
+            let mut s = Scene::new(w, h); s.top_view = top; s.skins = std::env::var("SKINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![0, 1, 2, 3, 4, 5]);
+            let quick = shots.is_empty(); let fol = std::env::var_os("FOLLOW").is_some();
+            let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let (mut touch, mut deep, mut lock, mut out, mut fr_n, mut ms, mut mis) = (0, 0.0f32, 0.0, 0, 0, 0.0, 0); let mut last = Style::Solo; let mut spread = [0.0f32; 2];
+            for (fr, q) in d.chunks_exact(3200).skip(44 * 60).take(60 * 46).enumerate() {
+                for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap())); }
+                let t = fr as f32 / 60.0; let c = if t % 16.0 < 7.0 { [600.0 + 90.0 * (t % 16.0), 300.0] } else { [1230.0, 300.0 + 60.0 * (t % 16.0 - 7.0).min(4.0)] };
+                wd.step(1.0/60.0, &an.out, fol.then_some(c));
+                if wd.style != last { if quick { print!("[{:.0}s {:?}] ", t, wd.style); } last = wd.style; }
+                if !quick { let t0 = std::time::Instant::now(); s.frame(&mut wd.cars, &an.out, 1.0/60.0, &mut buf, &mut dirty); ms += t0.elapsed().as_secs_f32() * 1000.0;
+                    for r in &dirty { for y in r.y0..r.y1 { let (p, q) = (y as usize*w+r.x0 as usize, y as usize*w+r.x1 as usize); shown[p..q].copy_from_slice(&buf[p..q]); } }
+                    if fr % 50 == 0 && shown != buf { mis += 1; } } else { for c in &mut wd.cars { c.skids.clear(); } }
+                fr_n += 1;
+                for i in 0..n { let a = &wd.cars[i]; lock += a.locked / n as f32; assert!(a.x.is_finite());
+                    let y = a.y * a.ky; if a.x < sc*0.55 || a.x > w as f32 - sc*0.55 || y < sc*0.55*a.ky || y > h as f32 - sc*0.55*a.ky { out += 1; }
+                    for j in i+1..n { let b = &wd.cars[j]; let (ha, hb) = (a.heading(), b.heading());
+                        // пересечение прямоугольников 2.0 x 0.92 по разделяющим осям
+                        let mut pen = f32::MAX; for th in [ha, ha + 1.5708, hb, hb + 1.5708] { let ax = [th.cos(), th.sin()]; let r = |h: f32| (h.cos()*ax[0]+h.sin()*ax[1]).abs() + 0.46 * (-h.sin()*ax[0]+h.cos()*ax[1]).abs();
+                            pen = pen.min(r(ha) + r(hb) - ((a.x-b.x)*ax[0]+(a.y-b.y)*ax[1]).abs() / sc); }
+                        if pen > 0.10 && t > 3.0 { if std::env::var_os("WHY").is_some() && fr % 6 == 0 { println!("{t:.1} pen={pen:.2} lock {:.1} {:.1} ghost={:?} d={:.2}", a.locked, b.locked, wd.ghost_mode(), (a.x-b.x).hypot(a.y-b.y)/sc); } touch += 1; deep = deep.max(pen); } }
+                    if a.locked > 0.8 { spread[0] += 1.0; spread[1] += a.beta.abs(); } }
+                if shots.contains(&fr) { save(&format!("{}_{:05}.ppm", a[3], fr), w, h, &buf, bg); }
+            }
+            println!("plan={plan} n={n} sc={sc}: в строю {:.0}% касаний {:.1}% (глубже всего {:.2}) у края {:.1}% угол {:.0}° {:.1} мс mis={mis}", lock / fr_n as f32 * 100.0, touch as f32 / fr_n as f32 * 100.0, deep, out as f32 / (fr_n * n) as f32 * 100.0, (spread[1]/spread[0].max(1.0)).to_degrees(), ms / fr_n as f32);
         }
         "toggle" => { // включаем и выключаем слежение в разных местах; потом машина обязана ездить сама
             let d = std::fs::read(&a[2]).unwrap(); let (mut bad, mut runs) = (0, 0);
@@ -66,7 +94,7 @@ fn main() {
                 for (fr, q) in d.chunks_exact(3200).skip(62 * 60).take(60 * 24).enumerate() {
                     for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap())); }
                     sim.set_cursor((n % 4 == 3).then_some(if fr % 600 < 300 { [300.0, 900.0] } else { [1500.0, 200.0] }));
-                    sim.step(1.0/60.0, &an.out); s.frame(&mut sim, &an.out, 1.0/60.0, &mut buf, &mut dirty);
+                    sim.step(1.0/60.0, &an.out); s.frame(std::slice::from_mut(&mut sim), &an.out, 1.0/60.0, &mut buf, &mut dirty);
                     for r in &dirty { for y in r.y0..r.y1 { let (p, q) = (y as usize*w+r.x0 as usize, y as usize*w+r.x1 as usize); shown[p..q].copy_from_slice(&buf[p..q]); } }
                     if fr % 97 == 0 && shown != buf { mis += 1; }
                     let y = sim.y * sim.ky; bx = [bx[0].min(sim.x), bx[1].max(sim.x), bx[2].min(y), bx[3].max(y)]; frames += 1; b = b.max(sim.beta.abs());
@@ -83,7 +111,7 @@ fn main() {
             sim.tune.fire = a.get(4).map_or(1.0, |v| v.parse().unwrap()); let mut s = Scene::new(w, h); let mut buf = vec![0; w*h]; let mut d = vec![]; let mut f = Features { intensity: 1.0, bass: 0.6, ..Default::default() };
             let (cw, ch) = (480, 400); let mut out = vec![[0u32; 3]; cw * 4 * ch * 2]; let mut k = 0; let mut base = 0;
             for i in 0..2000 { if i % 40 == 0 { f.beats += 1; }
-                sim.step(1.0/60.0, &f); s.frame(&mut sim, &f, 1.0/60.0, &mut buf, &mut d);
+                sim.step(1.0/60.0, &f); s.frame(std::slice::from_mut(&mut sim), &f, 1.0/60.0, &mut buf, &mut d);
                 if base == 0 && i > 400 && i % 40 == 0 && !sim.flames.is_empty() && sim.x > 500.0 && sim.x < 1400.0 && sim.y > 300.0 && sim.y < 740.0 { base = i; }
                 if base > 0 && [0, 1, 2, 3, 4, 5, 6, 8].contains(&(i - base)) && k < 8 {
                     let (sn, cs) = sim.heading().sin_cos(); let (cx, cy) = ((sim.x - cs * 110.0) as usize - cw/2, (sim.y - sn * 110.0) as usize - ch/2);
@@ -98,7 +126,7 @@ fn main() {
             let mut sim = Sim::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, true, 77);
             let mut s = Scene::new(w, h); let mut buf = vec![0; w*h]; let mut d = vec![]; let mut f = Features { intensity: 1.0, ..Default::default() };
             let t = std::time::Instant::now();
-            for i in 0..3000 { if i % 24 == 0 { f.beats += 1; } sim.step(1.0/60.0, &f); s.frame(&mut sim, &f, 1.0/60.0, &mut buf, &mut d); }
+            for i in 0..3000 { if i % 24 == 0 { f.beats += 1; } sim.step(1.0/60.0, &f); s.frame(std::slice::from_mut(&mut sim), &f, 1.0/60.0, &mut buf, &mut d); }
             println!("scale {sc}: {:.2} ms/frame", t.elapsed().as_secs_f64() / 3.0);
         }
         "drive" => { // проезд по сырому аудио: статистика и кадры
@@ -116,7 +144,7 @@ fn main() {
                     let c = if t < 1.0 { [500.0,300.0] } else if t < 3.0 { g([500.0,300.0],[1300.0,300.0],(t-1.0)/2.0) } else if t < 6.0 { let a = (t-3.0)/3.0*3.0-1.5708; [1300.0+280.0*a.cos(), 580.0+280.0*a.sin()] } else if t < 20.0 { [1000.0,520.0] } else if t < 21.0 { g([1000.0,520.0],[400.0,250.0],t-20.0) } else if t < 22.5 { g([400.0,250.0],[700.0,900.0],(t-21.0)/1.5) } else { [1890.0,1000.0] };
                     sim.set_cursor(Some(c)); if fr % 30 == 0 { println!("t={t:.1} cur=({:.0},{:.0}) car=({:.0},{:.0}) v={:.0} slip={:.0}° {:?}", c[0], c[1], sim.x, sim.y, sim.v, sim.beta.to_degrees(), sim.mode); }
                 }
-                sim.step(1.0/60.0, &an.out); sc.frame(&mut sim, &an.out, 1.0/60.0, &mut buf, &mut dirty);
+                sim.step(1.0/60.0, &an.out); sc.frame(std::slice::from_mut(&mut sim), &an.out, 1.0/60.0, &mut buf, &mut dirty);
                 for r in &dirty { area += ((r.x1-r.x0)*(r.y1-r.y0)) as i64; for y in r.y0..r.y1 { let (p,q)=(y as usize*w+r.x0 as usize, y as usize*w+r.x1 as usize); shown[p..q].copy_from_slice(&buf[p..q]); } }
                 if fr % 30 == 0 && shown != buf { println!("DIRTY MISMATCH at {fr}"); }
                 let y = sim.y*sim.ky; if sim.x < 25.0 || sim.x > w as f32-25.0 || y < 25.0 || y > h as f32-25.0 { out += 1; }

@@ -1,7 +1,7 @@
 //! Значок в трее и меню. Живёт в своём потоке, чтобы машинка не замирала при открытом меню.
 use super::panel;
 use super::settings::{self, SET};
-use driftcar::{car3d::COLORS, scene::Scene};
+use driftcar::{skins::Art, world::PLANS};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -32,9 +32,8 @@ pub fn spawn() {
 }
 
 unsafe fn icon() -> HICON {
-    let color = COLORS[SET.color.load(Relaxed).min(COLORS.len() - 1)].1;
-    let px = GetSystemMetrics(SM_CXSMICON).max(16) as usize * 2;
-    let (n, data) = Scene::icon(SET.skin.load(Relaxed) == 0, color, px);
+    let n = GetSystemMetrics(SM_CXSMICON).max(16) as usize * 2;
+    let data = Art::icon(settings::skins().first().copied().unwrap_or(0), n);
     // CreateIconIndirect ждёт непремультиплицированный цвет
     let data: Vec<u32> = data.iter().map(|&p| { let a = p >> 24; if a == 0 { return 0; }
         let u = |s: u32| ((p >> s & 255) * 255 / a).min(255) << s; a << 24 | u(16) | u(8) | u(0) }).collect();
@@ -59,12 +58,28 @@ unsafe fn add_icon(h: HWND, hello: bool) {
     if hello {
         d.uFlags |= NIF_INFO;
         d.dwInfoFlags = NIIF_NONE;
-        put(&mut d.szInfoTitle, "Машинка на месте");
-        put(&mut d.szInfo, "Включи музыку, и она поедет. Настройки и выход: значок в трее.");
+        if std::env::args().any(|a| a == "--updated") {
+            put(&mut d.szInfoTitle, "Машинка обновилась");
+            put(&mut d.szInfo, &format!("Теперь версия {}.", super::update::VERSION));
+        } else {
+            put(&mut d.szInfoTitle, "Машинка на месте");
+            put(&mut d.szInfo, "Включи музыку, и она поедет. Настройки и выход: значок в трее.");
+        }
     }
     let _ = Shell_NotifyIconW(NIM_ADD, &d);
     let _ = DestroyIcon(d.hIcon);
 }
+
+/// Скин сменили: обновить значок.
+pub unsafe fn refresh() {
+    let Ok(h) = FindWindowW(w!("DriftCarTray"), None) else { return };
+    let mut d = nid(h);
+    d.uFlags = NIF_ICON; d.hIcon = icon();
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    let _ = DestroyIcon(d.hIcon);
+}
+/// Перед выходом, чтобы в трее не остался призрак.
+pub unsafe fn remove() { if let Ok(h) = FindWindowW(w!("DriftCarTray"), None) { let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h)); } }
 
 unsafe fn menu(h: HWND) {
     let Ok(m) = CreatePopupMenu() else { return };
@@ -80,17 +95,19 @@ unsafe fn menu(h: HWND) {
     };
     let sep = || { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
     item(m, 6, false, "Настройки…");
+    item(m, 8, false, "Скины…");
     sep();
     item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
     item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
-    let c = SET.color.load(Relaxed);
-    let k = SET.skin.load(Relaxed);
-    sub("Машинка", &[(50, k == 0, "Чёрный Corvette"), (51, k == 1, "Мультяшная")]);
-    let cs: Vec<_> = COLORS.iter().enumerate().map(|(i, x)| (20 + i, i == c, x.0)).collect();
-    if k == 1 { sub("Цвет", &cs); }
+    let cars = SET.vals[settings::CARS].load(Relaxed);
+    sub("Сколько машин", &[(61, cars == 1, "1"), (62, cars == 2, "2"), (63, cars == 3, "3"), (64, cars == 4, "4"), (65, cars == 5, "5"), (66, cars == 6, "6")]);
+    let plan = SET.plan.load(Relaxed);
+    let ps: Vec<_> = PLANS.iter().enumerate().map(|(i, p)| (70 + i, i == plan, p.0)).collect();
+    if cars > 1 { sub("Как катаются", &ps); }
     sep();
     item(m, 3, SET.paused.load(Relaxed), "Спрятать");
     item(m, 4, settings::autostart(), "Запускать вместе с Windows");
+    item(m, 10, false, "Проверить обновления");
     sep();
     item(m, 9, false, "Выход");
     let mut p = POINT::default();
@@ -104,14 +121,11 @@ unsafe fn menu(h: HWND) {
         3 => { SET.paused.fetch_xor(true, Relaxed); }
         4 => settings::set_autostart(!settings::autostart()),
         5 => { SET.follow.fetch_xor(true, Relaxed); }
-        6 => panel::open(),
-        20..=39 | 50 | 51 => {
-            if id >= 50 { SET.skin.store(id - 50, Relaxed) } else { SET.color.store(id - 20, Relaxed) }
-            let mut d = nid(h);
-            d.uFlags = NIF_ICON; d.hIcon = icon();
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-            let _ = DestroyIcon(d.hIcon);
-        }
+        6 => panel::open(0),
+        8 => panel::open(1),
+        10 => { panel::open(2); super::update::check_now(); }
+        61..=66 => settings::put(settings::CARS, id as u32 - 60),
+        70..=79 => SET.plan.store((id - 70).min(PLANS.len() - 1), Relaxed),
         9 => { let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h)); SET.quit.store(true, Relaxed); }
         _ => return,
     }
