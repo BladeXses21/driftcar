@@ -1,9 +1,13 @@
 //! Прозрачное окно на весь рабочий стол, которое пропускает клики насквозь.
 mod capture;
+mod draw;
 mod gallery;
+mod icons;
 mod panel;
 mod routes;
 mod settings;
+mod text;
+mod theme;
 mod tray;
 mod update;
 mod neon;
