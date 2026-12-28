@@ -58,17 +58,21 @@ fn main() {
             let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, seed); wd.set_count(n); wd.racing = true;
             let sp = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32); wd.set_tune(Tune { speed: sp("SPEED"), drift: sp("DRIFT"), weight: sp("WEIGHT"), ..Default::default() });
             let mut s = Scene::new(w, h); s.top_view = top; s.skins = if top { vec![8, 0, 12, 6, 10, 3] } else { vec![0] }; let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let mut cr = driftcar::audio::Cruise::new();
-            let (mut off, mut drift, mut ms, mut worst, mut mis, mut jump, mut old, mut area, mut far) = (0, 0, 0.0f32, 0.0f32, 0, 0.0f32, [0.0f32; 2], 0i64, 0.0f32); let total = secs * 60;
+            let mut feel = vec![(0.0f32, 0.0f32, 0usize, 0usize, 0.0f32); n]; let (mut off, mut drift, mut ms, mut worst, mut mis, mut jump, mut old, mut area, mut far) = (0, 0, 0.0f32, 0.0f32, 0, 0.0f32, [0.0f32; 2], 0i64, 0.0f32); let total = secs * 60;
             for fr in 0..total { let t = fr as f32 / 60.0;
-                wd.driver = (std::env::var_os("HANDS").is_some()).then_some((0, Hands { gas: 1.0, steer: (t * 1.1).sin(), ..Default::default() }));
+                wd.driver = (std::env::var("HANDS").is_ok_and(|v| v != "swap" || t % 5.0 < 2.0)).then_some((0, Hands { gas: 1.0, steer: (t * 1.1).sin(), ..Default::default() }));
                 let f = cr.step(1.0/60.0); wd.step(1.0/60.0, &f, None); if let Some(r) = &mut wd.race { r.style = sp("ROAD") as usize; } let t0 = std::time::Instant::now();
                 s.frame_on(wd.race.as_ref(), &mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty); let q = t0.elapsed().as_secs_f32() * 1000.0; ms += q; worst = worst.max(q);
                 for r in &dirty { area += ((r.x1-r.x0)*(r.y1-r.y0)) as i64; for y in r.y0..r.y1 { let (p, q) = (y as usize*w+r.x0 as usize, y as usize*w+r.x1 as usize); shown[p..q].copy_from_slice(&buf[p..q]); } }
                 if fr % 53 == 0 && shown != buf { mis += 1; }
                 let c = &wd.cars[0]; if fr > 0 { jump = jump.max((c.x-old[0]).hypot(c.y-old[1])); } old = [c.x, c.y]; let r = wd.race.as_ref().unwrap();
-                for (k, c) in wd.cars.iter().enumerate() { assert!(c.x.is_finite() && c.v.is_finite()); let o = r.offset(k).abs(); if o > 1.0 { off += 1; } far = far.max(o); if c.beta.abs() > 0.35 { drift += 1; } }
+                for (k, c) in wd.cars.iter().enumerate() { assert!(c.x.is_finite() && c.v.is_finite()); let o = r.offset(k).abs(); if o > 1.0 { off += 1; } far = far.max(o); if c.beta.abs() > 0.35 { drift += 1; }
+                    // feel: последний экстремум, направление, сколько раз кузов качнулся больше чем на 8°, число заносов, их время
+                    let q = &mut feel[k]; let d = c.beta - q.0; if q.1 == 0.0 { q.1 = 1.0; }
+                    if d * q.1 > 0.0 { q.0 = c.beta; } else if d.abs() > 0.14 { q.2 += 1; q.1 = -q.1; q.0 = c.beta; }
+                    if c.beta.abs() > 0.30 { if q.4 >= 0.0 { q.3 += 1; q.4 = -q.4 - 1e-3; } q.4 -= 1.0 / 60.0; } else if q.4 < 0.0 && c.beta.abs() < 0.22 { q.4 = -q.4; } }
                 if a[6..].iter().any(|x| (x.parse::<f32>().unwrap() * 60.0) as u32 == fr) { save(&format!("{}_{fr:05}.ppm", a[2]), w, h, &buf, bg); } }
-            let k = (total as usize * n) as f32; println!("машин {n}: за дорогой {:.1}% (дальше всего {far:.2}), в заносе {:.0}%, проехали {:.0}, кадр {:.1} мс (худший {worst:.1}), обновляем {:.0}% экрана, скачок {jump:.0}, mis={mis}", off as f32 / k * 100.0, drift as f32 / k * 100.0, wd.race.as_ref().unwrap().distance(), ms / total as f32, area as f32 / total as f32 / (w*h) as f32 * 100.0);
+            let k = (total as usize * n) as f32; println!("кузов меняет направление {:.2} раз/с, занос держится {:.2} с", feel.iter().map(|q| q.2).sum::<usize>() as f32 / k * 60.0, feel.iter().map(|q| q.4.abs()).sum::<f32>() / feel.iter().map(|q| q.3).sum::<usize>().max(1) as f32); println!("машин {n}: за дорогой {:.1}% (дальше всего {far:.2}), в заносе {:.0}%, проехали {:.0}, кадр {:.1} мс (худший {worst:.1}), обновляем {:.0}% экрана, скачок {jump:.0}, mis={mis}", off as f32 / k * 100.0, drift as f32 / k * 100.0, wd.race.as_ref().unwrap().distance(), ms / total as f32, area as f32 / total as f32 / (w*h) as f32 * 100.0);
             wd.racing = false; for _ in 0..600 { let f = cr.step(1.0/60.0); wd.step(1.0/60.0, &f, None); s.frame_on(wd.race.as_ref(), &mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty); } assert!(wd.cars.iter().all(|c| c.x > 0.0 && c.x < w as f32 && c.y * c.ky > 0.0 && c.y * c.ky < h as f32), "после гонки машина за экраном");
         }
         "wheel" => { // ощущение от руля без стен

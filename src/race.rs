@@ -1,15 +1,15 @@
 //! Дрифт-гонка: бесконечная дорога поверх рабочего стола.
 //! Камера держит ведущую машину почти на одном месте экрана, а навстречу из-за края выезжает дорога.
-//! Все машины едут обычной физикой руля (Sim::manual): одной может рулить человек, остальных ведёт водитель отсюда.
+//! Одной машиной может рулить человек (Sim::manual), остальных ведёт водитель отсюда: один длинный занос на поворот (Sim::slide).
 //! Начало координат ездит вместе с камерой, поэтому дорога, машины, дым и следы сдвигаются каждый кадр.
 use crate::scene::{over, premul, Band, IRect};
-use crate::sim::{Hands, Rect, Rng, Sim, Skid};
+use crate::sim::{Glide, Hands, Rect, Rng, Sim, Skid};
 use std::collections::VecDeque;
 
 const STEP: f32 = 0.25;     // шаг осевой линии, в полудлинах машины
 const HALF: f32 = 1.55;     // половина ширины асфальта
 const SOFT: f32 = 0.43;     // докуда светят края дороги
-const LEAN: f32 = 1.12;     // сильнее дорога от направления «вправо» не отклоняется, поэтому сама себя не пересекает
+const LEAN: f32 = 1.22;     // сильнее дорога от направления «вправо» не отклоняется, поэтому сама себя не пересекает
 const HEAT: usize = 12;     // ступеней накала линии в повороте («Чёрная лента»)
 const ARROW: f32 = 3.4;     // шаг стрелок («Только линии»)
 const BAR: f32 = 0.34;      // шаг планок («Эквалайзер»)
@@ -92,13 +92,13 @@ impl Race {
     fn grow(&mut self) {
         let p = *self.road.back().unwrap();
         if self.left <= 0.0 { // новая дуга: чаще в другую сторону, иногда прямая
-            let r = self.rng.r(3.9, 8.0);
+            let r = self.rng.r(4.3, 8.5);
             let side = if p.a.abs() > 0.45 { -p.a.signum() } else if self.rng.f() < 0.75 { if self.turn > 0.0 { -1.0 } else { 1.0 } } else if self.rng.f() < 0.5 { -1.0 } else { 1.0 };
             self.turn = if p.a.abs() < 0.35 && self.rng.f() < 0.12 { 0.0 } else { side / r };
-            self.left = self.rng.r(4.5, 10.5);
+            self.left = self.rng.r(8.0, 17.0);
         }
         // дуга упёрлась в предел наклона: заранее перекладываем
-        if (p.a + self.bend * 2.2) * self.turn.signum() > LEAN && self.turn != 0.0 { self.turn = -self.turn; self.left = self.rng.r(4.5, 9.0); }
+        if (p.a + self.bend * 2.4) * self.turn.signum() > LEAN && self.turn != 0.0 { self.turn = -self.turn; self.left = self.rng.r(8.0, 14.0); }
         self.bend += (self.turn - self.bend) * 0.11;
         self.left -= STEP;
         let a = p.a + self.bend * STEP;
@@ -117,27 +117,29 @@ impl Race {
         (Place { i: at, off }, best / self.scale)
     }
 
-    /// Водитель. Сначала решаем, как быстро должна поворачивать траектория, потом какой для этого нужен занос,
-    /// и только потом крутим руль: так машина входит в дугу боком, а не просто следует линии.
-    fn pilot(&self, c: &Sim, at: Place, lane: f32, want: f32) -> Hands {
+    /// Водитель. Траектория догоняет точку впереди, а угол заноса берётся из самой дороги:
+    /// он зависит от средней кривизны ближайшей дуги, поэтому машина ложится в занос перед поворотом и держит его до выхода.
+    fn pilot(&self, c: &Sim, at: Place, lane: f32, want: f32) -> Glide {
         let s = self.scale;
         let v = (c.v / s).max(0.0);
-        let look = 1.5 + 0.30 * v;
-        let p = self.road[(at.i + (look / STEP) as usize).min(self.road.len() - 1)];
+        let point = |d: f32| self.road[(at.i + (d / STEP) as usize).min(self.road.len() - 1)];
+        let p = point(1.6 + 0.34 * v);
         let aim = [p.x - p.a.sin() * lane * s - c.x, p.y + p.a.cos() * lane * s - c.y];
         let e = wrap(aim[1].atan2(aim[0]) - c.phi).clamp(-1.5, 1.5);
-        let w = 2.3 * v * e.sin() / (aim[0].hypot(aim[1]) / s).max(1.0);
-        let grip = (7.5 - 5.0 * c.tune.drift.min(1.0)) / c.tune.weight.powf(0.35);
-        let slip = ((w / grip).atan() * 1.4).clamp(-1.0, 1.0);
-        let yaw = w + 3.6 * (slip - c.beta);
-        let turn = (v / 1.35).min(2.9) / (1.0 + (v - 5.0).max(0.0) * 0.045);
-        // впереди крутая дуга: подъезжаем к ней не быстрее, чем удержат шины
-        let k = (0..46).step_by(2).map(|d| self.road[(at.i + d).min(self.road.len() - 1)].k.abs()).fold(0.02, f32::max);
-        let want = want.min((11.0 / k / c.tune.weight.max(1.0).powf(0.6)).sqrt());
-        Hands {
-            gas: (0.5 + (want - v) * 0.9).clamp(0.0, 1.0), brake: ((v - want) * 0.5 - 0.5).clamp(0.0, 1.0),
-            steer: (yaw / turn.max(0.4)).clamp(-1.0, 1.0), hand: v > 4.5 && (slip - c.beta) * slip.signum() > 0.42 && slip.abs() > 0.5,
+        let omega = 2.0 * v * e.sin() / (aim[0].hypot(aim[1]) / s).max(1.0);
+        // кривизна на полсекунды вперёд, с плавными весами
+        let (mut k, mut sum, mut top) = (0.0, 0.0, 0.02f32);
+        let far = 1.5 + 0.62 * v;
+        for q in 0..14 {
+            let u = (q as f32 + 0.5) / 14.0;
+            let (g, r) = (u * (1.0 - u), point(u * far).k);
+            k += g * r; sum += g;
         }
+        for q in 0..12 { top = top.max(point(q as f32 * 0.9).k.abs()); }
+        let k = k / sum;
+        // даже пологая дуга едется боком, крутая почти поперёк
+        let beta = 1.08 * (k / 0.135).tanh() * c.tune.drift.min(1.35) * (v / 3.0).min(1.0);
+        Glide { v: want.min((8.6 / top / c.tune.weight.max(1.0).powf(0.4)).sqrt()), omega, beta }
     }
 
     /// Кадр. area: экран, на котором едет ведущая; w: ширина всего холста.
@@ -156,23 +158,23 @@ impl Race {
 
         for (c, p) in cars.iter().zip(self.places.clone()).map(|(c, p)| self.locate(c, p.i)).collect::<Vec<_>>().into_iter().zip(self.places.iter_mut()) { *p = c.0; }
         let me = self.places[lead];
-        let cruise = 7.2 * cars[lead].tune.speed;
+        let cruise = 6.3 * cars[lead].tune.speed;
         let pace = if driver.is_some() { (cars[lead].v / s).max(0.0) } else { cruise };
         for k in 0..cars.len() {
             let at = self.places[k];
             let (ahead, lane) = self.slot(k, spacing);
-            let h = match driver {
-                Some((_, h)) if k == lead => h,
+            let (h, g) = match driver {
+                Some((_, h)) if k == lead => (Some(h), None),
                 _ => {
                     let gap = ahead + (me.i as f32 - at.i as f32) * STEP;
                     let want = if k == lead { cruise } else { (pace + gap * 0.8).clamp(0.0, (cruise * 1.45).max(pace * 1.2)) };
-                    self.pilot(&cars[k], at, lane, want)
+                    (None, Some(self.pilot(&cars[k], at, lane, want)))
                 }
             };
             let c = &mut cars[k];
             if c.rects.len() != 1 || c.rects[0].x0 != -FAR { c.rects = vec![Rect { x0: -FAR, y0: -FAR, x1: FAR, y1: FAR }]; }
             c.dodge = (0.0, 1.0); c.zones.clear();
-            c.hands = Some(h); c.human = k == lead && driver.is_some();
+            c.hands = h; c.glide = g; c.human = h.is_some();
             c.step(dt, f);
             // за дорогой рыхло: машина вязнет
             if at.off.abs() > HALF + 0.25 { c.v -= c.v * (1.9 * dt).min(1.0) * ((at.off.abs() - HALF) * 0.8).min(1.0); }

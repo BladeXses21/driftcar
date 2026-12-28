@@ -59,12 +59,17 @@ pub struct Skid { pub a: [f32; 2], pub b: [f32; 2], pub w: f32, pub strength: f3
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool }
 
+/// Что задумал водитель гонки: скорость, как быстро поворачивает траектория и какой держать угол заноса.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide { pub v: f32, pub omega: f32, pub beta: f32 }
+
 /// Место в строю: где быть, куда смотреть и как быстро ехать.
 #[derive(Clone, Copy, Debug)]
 pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: f32, pub beta: f32 }
 
 pub struct Sim {
     pub hands: Option<Hands>, was_gas: f32, // едет от руля: человек или водитель гонки
+    pub glide: Option<Glide>, slip_v: f32, // ровный занос по дороге гонки
     pub human: bool, // за рулём человек, над машиной стрелка
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
@@ -97,7 +102,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            hands: None, human: false, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            hands: None, glide: None, slip_v: 0.0, human: false, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -290,6 +295,7 @@ impl Sim {
         self.timer -= dt; self.in_mode += dt; self.since_pop += dt; self.dizzy -= dt; self.roam_t -= dt;
 
         if let Some(h) = self.hands { return self.manual(dt, i, h); }
+        if let Some(g) = self.glide { return self.slide(dt, i, g); }
 
         // --- решения водителя ---
         if self.track.is_some() { if self.mode != Mode::Track { self.set(Mode::Track, 0.0); self.locked = 0.0; } }
@@ -543,6 +549,24 @@ impl Sim {
         self.steer += (h.steer * 0.62 - self.steer) * lag(dt, 0.05);
         if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
     }
+    /// Занос из гонки. Траектория ведёт машину по дуге, а кузов отдельно и плавно ложится в угол и держит его,
+    /// пока дуга не кончится: перекладка одна на поворот, без виляния.
+    fn slide(&mut self, dt: f32, i: f32, g: Glide) {
+        let (s, w) = (self.scale, self.tune.weight.sqrt());
+        if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; }
+        if self.v < 0.0 { self.v = 0.0; self.beta = 0.0; }
+        let old = self.v;
+        self.v += (g.v * s - self.v).clamp(-7.0 * s * dt, 5.0 * s * dt);
+        self.omega += (g.omega.clamp(-2.6, 2.6) - self.omega) * lag(dt, 0.10);
+        self.phi = wrap(self.phi + self.omega * dt);
+        // пружина с критическим затуханием: разгоняется и останавливается мягко, не проскакивает
+        let k = 5.2 / w;
+        self.slip_v += ((g.beta - self.beta) * k * k - 2.0 * k * self.slip_v) * dt;
+        self.beta += self.slip_v * dt;
+        self.yaw = self.omega + self.slip_v;
+        self.was_gas = 1.0; self.mute = true;
+        self.body(dt, i.max(0.55), self.v - old, s * 7.0, self.beta.abs() > 0.3, false, false);
+    }
     pub fn bang(&mut self) { if self.since_pop > 0.12 { self.since_pop = 0.0; let p = self.rng.r(0.95, 1.35); self.pops.push((0.0, p)); } }
 
     fn pops(&mut self, dt: f32, i: f32, beat: bool, drop: bool) {
@@ -684,7 +708,7 @@ impl Sim {
     }
     /// Отпустили руль: дальше едет сама.
     pub fn release(&mut self) {
-        self.hands = None; self.human = false; self.mute = false;
+        self.hands = None; self.glide = None; self.human = false; self.mute = false;
         if self.v < 0.0 { self.v = -self.v; self.phi = wrap(self.phi + std::f32::consts::PI); self.beta = 0.0; self.v *= 0.2; }
         self.beta = self.beta.clamp(-1.4, 1.4);
         self.last_wheels = None;
@@ -711,7 +735,7 @@ impl Sim {
     /// Поставить на место и сразу ехать; всё, что летело вокруг, забыть.
     pub fn place(&mut self, p: [f32; 2], phi: f32, v: f32) {
         (self.x, self.y, self.phi, self.v) = (p[0], p[1], phi, v);
-        self.beta = 0.0; self.yaw = 0.0; self.omega = 0.0; self.last_wheels = None; self.track = None; self.cur = None;
+        self.beta = 0.0; self.slip_v = 0.0; self.yaw = 0.0; self.omega = 0.0; self.last_wheels = None; self.track = None; self.cur = None;
         self.smoke.clear(); self.sparks.clear(); self.flames.clear(); self.skids.clear();
     }
     /// Камера поехала: сдвинуть машину вместе со всем, что вокруг неё летает.
