@@ -38,7 +38,7 @@ const SIZE_W: f32 = 924.0;
 const SIZE_H: f32 = 624.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
+enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Discord, Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
 
 struct Item { id: Id, q: R, g: usize, fix: bool }
 enum Deco { Card(R), Sep(f32, f32, f32), Text(F, String, R, f32, bool), Key(R, String), Seg(R, usize, Id) }
@@ -156,7 +156,7 @@ unsafe fn dress(win: HWND, th: &Theme, k: f32) {
 /// Слепок настроек: по нему видно, что их поменяли не здесь.
 fn snapshot() -> Vec<u32> {
     let b = |v: &std::sync::atomic::AtomicBool| v.load(Relaxed) as u32;
-    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.drive), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
+    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
     v.extend(SET.vals.iter().map(|a| a.load(Relaxed)));
     v
 }
@@ -371,6 +371,10 @@ impl P {
                 b.label(q, "Где катаются", if lost { "Выбранный экран отключён, пока ездят по всем" } else { "" }, 290.0);
                 b.button(Id::Screen, q, 280.0);
                 b.toggle(Id::OnTop, "Поверх всех окон", "Выключи, и машины будут кататься под окнами, по рабочему столу");
+                b.close();
+                b.head("Discord");
+                b.open();
+                b.toggle(Id::Discord, "Показывать в Discord", "Друзья увидят, что у тебя дрифтуют машины и какие именно");
                 b.close();
             }
             3 => {
@@ -626,7 +630,7 @@ impl P {
                 let lines = text::wrap(F::Small, &self.upd, q.w, 2);
                 for (i, l) in lines.iter().enumerate() { text::put(&mut self.cv, F::Small, l, &r(q.x, q.y + 1.0 + 16.0 * i as f32, q.w, 16.0), 0.0, th.dim); }
             }
-            Id::Follow | Id::OnTop | Id::Lamps | Id::Auto => self.toggle(&q, id),
+            Id::Follow | Id::OnTop | Id::Lamps | Id::Discord | Id::Auto => self.toggle(&q, id),
             Id::Slider(n) => self.slider(&q, n),
             Id::Plan(n) => {
                 let hv = self.an(id, 0, (self.hover == Some(id)) as u8 as f32 + (self.press == Some(id)) as u8 as f32, 120.0);
@@ -692,7 +696,7 @@ impl P {
     }
     fn toggle(&mut self, q: &R, id: Id) {
         let th = self.th;
-        let v = match id { Id::Follow => &SET.follow, Id::OnTop => &SET.on_top, Id::Lamps => &SET.lamps, _ => &SET.auto_update }.load(Relaxed);
+        let v = match id { Id::Follow => &SET.follow, Id::OnTop => &SET.on_top, Id::Lamps => &SET.lamps, Id::Discord => &SET.discord, _ => &SET.auto_update }.load(Relaxed);
         let on = self.an(id, 2, v as u8 as f32, 200.0);
         let pr = self.an(id, 1, (self.press == Some(id)) as u8 as f32, 120.0);
         let hv = self.an(id, 0, (self.hover == Some(id)) as u8 as f32, 120.0);
@@ -784,7 +788,7 @@ impl P {
         let fix = self.items.iter().any(|i| i.id == id && i.fix);
         let (q, rad) = match id {
             Id::Slider(_) => (r(q.x - 2.0, q.y + 5.0, q.w + 4.0, q.h - 10.0), 13.0),
-            Id::Follow | Id::OnTop | Id::Lamps | Id::Auto => (r(q.right() - 60.0, q.cy() - 16.0, 48.0, 32.0), 16.0),
+            Id::Follow | Id::OnTop | Id::Lamps | Id::Discord | Id::Auto => (r(q.right() - 60.0, q.cy() - 16.0, 48.0, 32.0), 16.0),
             Id::Reset | Id::Pop | Id::Check | Id::Drive => (q.grow(4.0), 19.0),
             Id::Route(_) | Id::Skin(_) => (q.grow(4.0), 15.0),
             Id::Neon(_) => (r(q.cx() - 19.0, q.cy() - 19.0, 38.0, 38.0), 19.0),
@@ -1004,6 +1008,7 @@ impl P {
             Id::Screen => { self.open_menu(); return out; }
             Id::OnTop => { SET.on_top.fetch_xor(true, Relaxed); }
             Id::Lamps => { SET.lamps.fetch_xor(true, Relaxed); }
+            Id::Discord => { SET.discord.fetch_xor(true, Relaxed); }
             Id::Auto => { SET.auto_update.fetch_xor(true, Relaxed); }
             Id::Pop => { SET.test_pop.store(true, Relaxed); return out; }
             Id::Drive => { SET.drive.store(true, Relaxed); self.mark(Some(id)); return out; }

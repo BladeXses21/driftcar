@@ -134,6 +134,7 @@ unsafe fn menu(h: HWND) {
     item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
     item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
     sep();
+    item(m, 13, SET.discord.load(Relaxed), "Показывать в Discord");
     item(m, 4, settings::autostart(), "Запускать вместе с Windows");
     item(m, 10, false, "Проверить обновления");
     sep();
@@ -150,6 +151,7 @@ unsafe fn menu(h: HWND) {
         4 => settings::set_autostart(!settings::autostart()),
         5 => { SET.follow.fetch_xor(true, Relaxed); }
         11 => { SET.lamps.fetch_xor(true, Relaxed); }
+        13 => { SET.discord.fetch_xor(true, Relaxed); }
         12 => { SET.drive.fetch_xor(true, Relaxed); }
         6 => panel::open(panel::RIDE),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),

@@ -1,5 +1,6 @@
 //! Прозрачное окно на весь рабочий стол, которое пропускает клики насквозь.
 mod capture;
+mod discord;
 mod draw;
 mod gallery;
 mod icons;
@@ -207,6 +208,8 @@ pub fn run() {
         let (mut hidden, mut topmost) = (false, true);
         let started = Instant::now();
         let mut wheel = wheel::Wheel::new(hi);
+        let (mut tell, mut moved, mut driving) = (Instant::now(), None::<Instant>, None);
+        discord::start();
         let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
         let mut look = (0u32, 0.0f32, 0.0f32);
@@ -244,7 +247,16 @@ pub fn run() {
                     } else if !topmost && under_desktop(hwnd) { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
                 }
             }
+            if tell.elapsed() > Duration::from_millis(500) {
+                tell = Instant::now();
+                let s = settings::skins();
+                if sim.cars.iter().any(|c| c.v > c.scale * 0.3) { moved = Some(Instant::now()); }
+                // короткая пауза между песнями статус не меняет
+                let now = discord::Now { cars: (0..sim.cars.len()).map(|i| s[i % s.len()]).collect(), moving: moved.is_some_and(|t| t.elapsed() < Duration::from_secs(8)), driver: driving.map(|k: usize| k.min(sim.cars.len() - 1)) };
+                discord::tell((!hidden).then_some(now));
+            }
             let hands = wheel.step(last.elapsed().as_secs_f32().min(0.05), hidden);
+            driving = hands.map(|h| h.0);
             if hidden { std::thread::sleep(Duration::from_millis(150)); continue; }
 
             let mut f = *feats.lock().unwrap();
