@@ -108,10 +108,9 @@ unsafe fn menu(h: HWND) {
     item(m, 6, false, "Настройки…");
     item(m, 8, false, "Скины…");
     sep();
-    item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
-    item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
-    item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
     item(m, 12, SET.drive.load(Relaxed), "Порулить самому\tCtrl+Alt+D");
+    item(m, 3, SET.paused.load(Relaxed), "Спрятать");
+    sep();
     let src = SET.source.load(Relaxed);
     let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
     sub("Под что катаются", &v);
@@ -131,7 +130,10 @@ unsafe fn menu(h: HWND) {
         sub("Где катаются", &v);
     }
     sep();
-    item(m, 3, SET.paused.load(Relaxed), "Спрятать");
+    item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
+    item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
+    item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
+    sep();
     item(m, 4, settings::autostart(), "Запускать вместе с Windows");
     item(m, 10, false, "Проверить обновления");
     sep();
@@ -149,11 +151,11 @@ unsafe fn menu(h: HWND) {
         5 => { SET.follow.fetch_xor(true, Relaxed); }
         11 => { SET.lamps.fetch_xor(true, Relaxed); }
         12 => { SET.drive.fetch_xor(true, Relaxed); }
-        6 => panel::open(0),
+        6 => panel::open(panel::RIDE),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),
         110..=125 => settings::set_route(id - 110),
-        8 => panel::open(2),
-        10 => { panel::open(3); super::update::check_now(); }
+        8 => panel::open(panel::SKINS),
+        10 => { panel::open(panel::UPDATES); super::update::check_now(); }
         61..=66 => settings::put(settings::CARS, id as u32 - 60),
         80..=99 => *SET.screen.lock().unwrap() = if id == 80 { String::new() } else { screens.get(id - 81).map(|s| s.0.clone()).unwrap_or_default() },
         70..=79 => SET.plan.store((id - 70).min(PLANS.len() - 1), Relaxed),
