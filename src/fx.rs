@@ -11,6 +11,7 @@ pub struct Fx {
     noise: Vec<f32>, // 128x128, бесшовный
     dith: Vec<f32>,
     s1: Vec<f32>, s2: Vec<f32>, // сглаженная плотность
+    top: Vec<f32>, t1: Vec<f32>, // высота клубов: верхний заслоняет остальные
     d: Vec<f32>, img: Vec<[f32; 2]>, // плотность; (непрозрачность, яркость)
     q: f32, x0: i32, y0: i32, w: usize, h: usize,
 }
@@ -53,7 +54,7 @@ impl Fx {
         let mut noise = vec![0.0; 128 * 128];
         for y in 0..128 { for x in 0..128 { noise[y * 128 + x] = fbm(x as f32 / 8.0, y as f32 / 8.0, 16, 7); } }
         let dith = (0..4096).map(|i| hash(i & 63, i >> 6, 5) - 0.5).collect();
-        Fx { tex, noise, dith, s1: vec![], s2: vec![], d: vec![], img: vec![], q: 4.0, x0: 0, y0: 0, w: 0, h: 0 }
+        Fx { tex, noise, dith, s1: vec![], s2: vec![], top: vec![], t1: vec![], d: vec![], img: vec![], q: 4.0, x0: 0, y0: 0, w: 0, h: 0 }
     }
 
     /// Собрать плотность. Возвращает область экрана, которую займёт дым.
@@ -74,13 +75,15 @@ impl Fx {
         self.w = ((b.x1 as f32 / q).ceil() as i32 + 3 - self.x0) as usize; self.h = ((b.y1 as f32 / q).ceil() as i32 + 3 - self.y0) as usize;
         let (w, h) = (self.w, self.h);
         self.d.clear(); self.d.resize(w * h, 0.0);
+        self.top.clear(); self.top.resize(w * h, 0.0);
         for sim in cars { for p in &sim.smoke {
             let r = p.radius() / q;
             let (cx, cy) = (p.x / q - self.x0 as f32, (p.y * sim.ky - p.z * sim.kz) / q - self.y0 as f32);
             let (sn, cs) = p.rot.sin_cos();
             let k = TS as f32 * 0.5 / r;
             let dens = p.density();
-            let erode = 0.42 * (p.age / p.life).powi(2); // старый дым рвётся на пряди
+            let erode = 0.24 * (p.age / p.life).powi(2); // старый дым рвётся на пряди
+            let lift = (p.age / 0.25).min(1.0) * (1.0 - p.age / p.life).max(0.0).sqrt() * (0.7 + 0.3 * (p.rot * 3.0).sin().abs());
             let t = &self.tex[p.tex & 7];
             let (ya, yb) = ((cy - r).max(0.0) as usize, ((cy + r) as usize + 1).min(h));
             let (xa, xb) = ((cx - r).max(0.0) as usize, ((cx + r) as usize + 1).min(w));
@@ -90,11 +93,13 @@ impl Fx {
                 let (xs, xe) = (xa.max((cx - m).max(0.0) as usize), xb.min((cx + m).max(0.0) as usize + 1));
                 if xs >= xe { continue; }
                 let mut dx = xs as f32 + 0.5 - cx;
-                for c in &mut self.d[y * w + xs..y * w + xe] {
+                for (c, top) in self.d[y * w + xs..y * w + xe].iter_mut().zip(&mut self.top[y * w + xs..y * w + xe]) {
                     let (u, v) = ((dx * cs + dy * sn) * k + 32.0, (-dx * sn + dy * cs) * k + 32.0);
                     dx += 1.0;
                     if u >= 0.0 && v >= 0.0 && u < TS as f32 && v < TS as f32 {
-                        *c += (t[v as usize * TS + u as usize] - erode).max(0.0) * dens;
+                        let n = t[v as usize * TS + u as usize];
+                        *c += (n - erode).max(0.0) * dens;
+                        *top = top.max(n * lift);
                     }
                 }
             }
@@ -107,6 +112,8 @@ impl Fx {
         };
         soft(&self.d, &mut self.s1);
         soft(&self.s1, &mut self.s2);
+        soft(&self.top, &mut self.t1);
+        soft(&self.t1, &mut self.top);
         self.img.clear(); self.img.resize(w * h, [0.0; 2]);
         for y in 1..h - 1 { for x in 1..w - 1 {
             let i = y * w + x;
@@ -117,8 +124,10 @@ impl Fx {
             let (near, wide) = (up(2), up(5));
             // склон к свету светлее, от света темнее; в густом дыму важна форма, а не сама плотность
             let form = ((c - near) * 1.5 + (c - wide) * 0.7) / (0.8 + c);
-            let lum = 0.94 + (form * 0.20).clamp(-0.17, 0.05) - 0.07 * (1.0 - (-wide * 0.35).exp());
-            self.img[i] = [0.88 * (1.0 - (-m * 1.0).exp()), lum];
+            // сами клубы: у каждого светлая макушка и тень в складке между соседями
+            let puffs = (self.top[i] - if x >= 2 && y >= 2 { self.top[i - 2 * w - 2] } else { 0.0 }) * 0.40 + (self.top[i] - 0.80) * 0.16;
+            let lum = 0.93 + (form * 0.22).clamp(-0.17, 0.04) + puffs.clamp(-0.15, 0.06) - 0.07 * (1.0 - (-wide * 0.35).exp());
+            self.img[i] = [0.94 * (1.0 - (-m * 1.0).exp()), lum];
         }}
         b
     }
@@ -159,7 +168,7 @@ impl Fx {
                     let (mut a1, mut l1) = (al, li);
                     al += da; li += dl;
                     if a1 < 0.7 { continue; }
-                    if near { let cv = (0..cars.len()).map(|n| cover(n, px, y)).max().unwrap_or(0); if cv > 0 { let k = 1.0 - 0.50 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
+                    if near { let cv = (0..cars.len()).map(|n| cover(n, px, y)).max().unwrap_or(0); if cv > 0 { let k = 1.0 - 0.05 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
                     let dith = dr[(px & 63) as usize] + 0.5;
                     let a8 = (a1 + dith) as u32;
                     if !glow.is_empty() { // вспышки подсвечивают дым изнутри
@@ -167,9 +176,10 @@ impl Fx {
                         let c8 = |v: f32| ((v + dith).max(0.0) as u32).min(a8);
                         over(d, a8 << 24 | c8(l1 * 0.985 + a1 * g * 0.30) << 16 | c8(l1 * 0.99 * (1.0 - 0.25 * g)) << 8 | c8(l1 * (1.0 - 0.62 * g)));
                     } else {
-                        let c = ((l1 + dith) as u32).min(a8);
-                        let w = ((l1 * 0.985 + dith) as u32).min(a8);
-                        over(d, a8 << 24 | w << 16 | w << 8 | c);
+                        // густой дым тёплый на солнце, тонкий рассеивает голубое
+                        let thin = 1.0 - a1 * (1.0 / 255.0);
+                        let c8 = |v: f32| ((v + dith) as u32).min(a8);
+                        over(d, a8 << 24 | c8(l1 * (1.01 - 0.11 * thin)) << 16 | c8(l1 * (0.995 - 0.045 * thin)) << 8 | c8(l1 * (0.965 + 0.045 * thin)));
                     }
                 }
                 x = end;

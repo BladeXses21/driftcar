@@ -793,7 +793,7 @@ impl Sim {
         w.hold += (to - w.hold) * lag(dt, if to > w.hold { 0.25 } else { 0.95 });
         // нос смотрит внутрь поворота, наружу другой борт: туда дым и выносит
         let out = -(self.beta.sin() * 1.5).clamp(-1.0, 1.0);
-        let back = 0.80 - 0.32 * out.abs();
+        let back = 0.80 - 0.40 * out.abs();
         let at = [self.x + (-cs * back - sn * out * 0.22) * s, self.y + (-sn * back + cs * out * 0.22) * s];
         let mv = [(at[0] - w.at[0]) / dt.max(1e-4), (at[1] - w.at[1]) / dt.max(1e-4)];
         w.at = at;
@@ -807,7 +807,7 @@ impl Sim {
         w.ax = [w.ax[0] / l, w.ax[1] / l];
         // боком машина заслоняет больше воздуха, и карман шире
         let across = self.beta.sin().abs();
-        w.wide += (0.50 + 0.42 * across - w.wide) * lag(dt, 0.3);
+        w.wide += (0.54 + 0.52 * across - w.wide) * lag(dt, 0.3);
         w.long = 1.2 * 2.0 * w.wide;
         w.yaw = self.yaw;
     }
@@ -826,7 +826,9 @@ impl Sim {
                 p.turn += (4.0 + 0.9 * wake.spin) * dt * (1.0 - 0.45 * u);
                 let r = 0.13 + 0.33 * u;
                 let side = if p.wheel == 0 { 1.0 } else { -1.0 };
-                let (lx, ly) = (-0.62 - r * p.turn.cos(), side * (0.36 + 0.26 * u * u) + (p.cling - 0.85) * 0.7);
+                // часть дыма колесо забрасывает наверх, на багажник и заднее стекло, остальное выходит из-под арки наружу
+                let over = ((p.cling - 0.80) * 5.0).clamp(0.0, 1.0);
+                let (lx, ly) = (-0.60 + 0.24 * over * u - r * p.turn.cos(), side * (0.36 + (0.26 - 0.44 * over) * u * u) + (p.cling - 0.85) * 0.5);
                 let (rx, ry) = ((lx * tcs - ly * tsn) * s, (lx * tsn + ly * tcs) * s);
                 let roll = r * p.turn.sin() * 2.2 * s; // скорость самого вихря, с ней клуб и сойдёт
                 p.vx = vx0 - yaw * ry + tcs * roll; p.vy = vy0 + yaw * rx + tsn * roll;
@@ -883,13 +885,13 @@ impl Sim {
             }
             // резина дымит, когда колесо крутится быстрее дороги и уже нагрелось; дым увлекает само колесо
             let burnt = self.wake.heat * (self.wake.spin / (4.0 + 3.0 * i)).min(1.2);
-            self.emit += dt * burnt * (40.0 + 36.0 * i) * self.tune.smoke;
+            self.emit += dt * burnt * (52.0 + 44.0 * i) * self.tune.smoke;
             while self.emit > 1.0 {
                 self.emit -= 1.0;
                 let k = (self.rng.f() > 0.25 + 0.5 * outer[0]) as usize;
-                let (r1, life, dens) = (self.rng.r(0.95, 1.55), self.rng.r(1.7, 3.1), self.rng.r(0.24, 0.46) * (0.55 + 0.45 * burnt.min(1.0)));
+                let (r1, life, dens) = (self.rng.r(1.15, 1.85), self.rng.r(2.0, 3.3), self.rng.r(0.30, 0.50) * (0.55 + 0.45 * burnt.min(1.0)));
                 let n = self.smoke.len();
-                self.puff(wheels[k], self.wake.v, 0.17, r1, life, dens);
+                self.puff(wheels[k], self.wake.v, 0.20, r1, life, dens);
                 let (t, ph) = (self.rng.r(0.30, 0.85), self.rng.r(-0.5, 0.9));
                 if let Some(p) = self.smoke.get_mut(n) { p.tie = t; p.tied = t; p.wheel = k; p.turn = ph; }
             }
