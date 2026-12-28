@@ -2,6 +2,8 @@
 //! шины дают ограниченную боковую силу, поэтому траектория меняется плавно и широко,
 //! а кузов вращается отдельно от траектории и со своей инерцией.
 //! Занос идёт по фазам: качок в обратную сторону -> срыв -> долгое удержание -> перекладка или выход.
+//! Ни руль, ни кузов не слушаются мгновенно: у поворота траектории и у вращения кузова есть
+//! предел ускорения и предел скорости его нарастания, поэтому любое решение исполняется плавно.
 //! Все длины в единицах s = половина длины машины.
 use crate::audio::Features;
 use crate::car3d::{Pose, KY, KZ};
@@ -61,10 +63,12 @@ pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool 
 
 /// Место в строю: где быть, куда смотреть и как быстро ехать.
 #[derive(Clone, Copy, Debug)]
-pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: f32, pub beta: f32 }
+pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: f32, pub beta: f32,
+    pub bend: f32, pub yaw: f32, pub turn: f32, pub acc: f32, // как там меняется поворот траектории, скорость вращения кузова и её изменение, разгон
+}
 
 pub struct Sim {
-    pub hands: Option<Hands>, was_gas: f32, // ведёт человек
+    pub hands: Option<Hands>, was_gas: f32, feet: (f32, f32), scrape: f32, rub: (f32, f32), // ведёт человек; доворот вдоль стены
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
     pub zones: Vec<([f32; 2], f32)>,           // круги соседей
@@ -78,10 +82,12 @@ pub struct Sim {
     pub x: f32, pub y: f32,     // y в координатах земли (экран / ky)
     pub phi: f32, pub v: f32, omega: f32, // траектория
     pub beta: f32, yaw: f32,    // угол заноса и скорость вращения кузова
+    bend: f32, turn: f32, pull: f32, // ускорения: поворота траектории, вращения кузова, хода
+    pub near: f32, evade: (f32, f32), bass: f32, pub shove: [f32; 2], pub cap: f32, // сглаженные: близость к месту, уклонение, бас, расталкивание; потолок скорости для ведущего
     pub mode: Mode, timer: f32, in_mode: f32,
-    dir: f32, center: [f32; 2], radius: f32, angle: f32, dizzy: f32,
+    dir: f32, center: [f32; 2], radius: f32, angle: f32, dizzy: f32, enter: f32, careful: bool, // careful: не резать собственный хвост
     target: [f32; 2],
-    cursor_in: Option<[f32; 2]>, cur: Option<[f32; 2]>, cur_v: [f32; 2], still: f32, slide: f32, anchor: [f32; 2], roam: [f32; 2], roam_t: f32,
+    cursor_in: Option<[f32; 2]>, cur: Option<[f32; 2]>, cur_v: [f32; 2], still: f32, slide: f32, anchor: [f32; 2], home_c: [f32; 2], roam: [f32; 2], roam_t: f32,
     roll: f32, roll_v: f32, pitch: f32, pitch_v: f32, steer: f32, spin: f32, brake: f32, lights: f32, kick: f32,
     beats: u32, drops: u32, emit: f32, since_pop: f32, pops: Vec<(f32, f32)>,
     last_wheels: Option<[[f32; 2]; 4]>, last_heading: f32,
@@ -96,10 +102,10 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            hands: None, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            hands: None, was_gas: 0.0, feet: (0.0, 0.0), scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
-            beta: 0.0, yaw: 0.0, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0,
-            target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
+            beta: 0.0, yaw: 0.0, bend: 0.0, turn: 0.0, pull: 0.0, near: 0.0, evade: (0.0, 1.0), bass: 0.0, shove: [0.0; 2], cap: f32::MAX, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0, enter: 0.0, careful: false,
+            target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], home_c: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
             beats: 0, drops: 0, emit: 0.0, since_pop: 1.0, pops: vec![], last_wheels: None, last_heading: 0.45,
             smoke: vec![], flames: vec![], sparks: vec![], skids: vec![], tune: Tune::default(), exhaust: 1.0, rng: Rng(seed | 1), time: 0.0,
         }
@@ -109,7 +115,7 @@ impl Sim {
         let sy = self.y * self.ky;
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         if (self.scale, self.ky) == (scale, ky) { return; }
-        self.v *= scale / self.scale;
+        self.v *= scale / self.scale; self.pull = 0.0; self.shove = [0.0; 2];
         self.scale = scale; self.ky = ky; self.kz = kz; self.y = sy / ky;
         self.smoke.clear(); self.sparks.clear(); self.last_wheels = None; self.cur = None;
         if self.mode != Mode::Park { self.cruise(); }
@@ -154,7 +160,7 @@ impl Sim {
         self.set(Mode::Cruise, t);
     }
 
-    fn lateral(&self, i: f32) -> f32 { (7.0 + 4.0 * i) * self.tune.weight.powf(-0.5) } // предел боковой силы, s/с²
+    fn lateral(&self, i: f32) -> f32 { (6.2 + 3.8 * i) * self.tune.weight.powf(-0.5) } // предел боковой силы, s/с²
 
     /// Подобрать дугу, которая начинается отсюда и целиком помещается на экране.
     fn plan(&mut self, dirs: &[f32], tight: bool, i: f32) -> bool {
@@ -166,47 +172,85 @@ impl Sim {
             self.roam_t = 14.0;
         }
         for d in dirs.iter().copied() {
-            let mut best: Option<(f32, f32, [f32; 2])> = None;
+            let mut best: Option<(f32, f32, [f32; 2], f32)> = None;
             for n in 0..10 {
                 let r = if tight { self.rng.r(2.1, 2.7) } else if self.rng.f() < 0.3 { self.rng.r(2.4, 3.3) } else { self.rng.r(3.4, 7.0) };
                 let r = if self.carousel { self.rng.r(3.0, 5.2) } else { r };
-                let r = (r * self.tight * if n > 5 { 0.65 } else { 1.0 }).max(1.9).max(self.min_r) * s;
-                let c = [self.x - self.phi.sin() * d * r, self.y + self.phi.cos() * d * r];
-                if !self.fits(c[0], c[1], r + s * 1.2 + self.pad) { continue; }
+                let r = (r * self.tight * if n > 5 { 0.65 } else { 1.0 }).max(2.3).max(self.min_r) * s;
+                let Some((c, t, line)) = self.entry(d, r, i) else { continue };
+                if !self.fits(c[0], c[1], r + s * 1.1 + self.pad) { continue; }
+                let hits = self.crossing(&line, c, d, r);
+                if self.careful && hits > 0.0 { continue; }
                 let far = ((c[0] - self.roam[0]).hypot(c[1] - self.roam[1]) - r).abs() + self.rng.r(0.0, 3.0) * s
                     + self.zones.iter().map(|(z, zr)| { let d = (c[0] - z[0]).hypot(c[1] - z[1]); // насколько дорожки пересекаются
                         let clash = (r + zr + s * 2.8 - d).min(d - (r - zr).abs() + s * 2.8).max(0.0); clash * 2.5 }).sum::<f32>()
-                    + self.crossing(c, d, r) * s * 5.0;
-                if best.map_or(true, |b| far < b.0) { best = Some((far, r, c)); }
+                    + hits * s * 5.0;
+                if best.map_or(true, |b| far < b.0) { best = Some((far, r, c, t)); }
             }
-            let Some((_, r, c)) = best else { continue };
-            self.dir = d; self.center = c; self.radius = r;
+            // ровно отсюда круг не помещается: берём ближайший, который помещается, и выруливаем на него
+            let near = || {
+                let m = self.home();
+                let edge = s * 1.1 + self.pad;
+                let (w, h) = (m.x1 - m.x0, (m.y1 - m.y0) / self.ky);
+                let r = (w.min(h) / 2.0 - edge).min(s * 3.0).max(0.0);
+                if r < s * self.min_r.max(2.0) * 0.95 { return None; }
+                let k = self.v * 0.5;
+                let c = [self.x + self.phi.cos() * k - self.phi.sin() * d * r, self.y + self.phi.sin() * k + self.phi.cos() * d * r];
+                let q = [c[0].clamp(m.x0 + r + edge, (m.x1 - r - edge).max(m.x0 + r + edge)), c[1].clamp(m.y0 / self.ky + r + edge, (m.y1 / self.ky - r - edge).max(m.y0 / self.ky + r + edge))];
+                ((q[0] - c[0]).hypot(q[1] - c[1]) < s * 2.5).then_some((0.0, r, q, 0.9))
+            };
+            let Some((_, r, c, enter)) = best.or_else(|| if self.careful { None } else { near() }) else { continue };
+            self.dir = d; self.center = c; self.radius = r; self.enter = enter;
             let u = ((r / s - 2.2) / 4.0).clamp(0.0, 1.0);
             self.angle = 1.08 - 0.36 * u + self.rng.r(-0.07, 0.07); // узкий круг — больше угол
             let v = self.drift_speed(i);
             let laps = if tight { self.rng.r(2.0, 3.2) } else { self.rng.r(1.5, 2.4) * (1.0 - u) + self.rng.r(0.75, 1.3) * u };
             let laps = if self.carousel { self.rng.r(1.8, 3.0) } else { laps };
-            let t = laps * std::f32::consts::TAU * r / v;
+            let t = laps * std::f32::consts::TAU * r / v + enter * 0.6;
             self.set(Mode::Drift, t);
             return true;
         }
         false
     }
 
+    /// Как быстро машина слушается руля и как быстро может меняться поворот траектории.
+    fn helm(&self) -> (f32, f32) { let w = self.tune.weight.sqrt(); (if self.mode == Mode::Track { 11.0 } else { 6.0 } / w, 3.8 / w) }
+
+    /// Перекладка не мгновенная: проезжаем её в уме и узнаём, куда ляжет новая дуга и за сколько секунд машина на неё выйдет.
+    fn entry(&self, d: f32, r: f32, i: f32) -> Option<([f32; 2], f32, Vec<[f32; 2]>)> {
+        let s = self.scale;
+        let (k, lim) = self.helm();
+        let (mut x, mut y, mut phi, mut v, mut w, mut b) = (self.x, self.y, self.phi, self.v.max(s * 1.5), self.omega, self.bend);
+        let goal = (self.lateral(i) * r / s).sqrt() * 0.86 * s * self.tune.speed;
+        let (dt, mut t, mut l, mut line) = (1.0 / 60.0, 0.0f32, 0.0f32, vec![]);
+        while t < 2.5 {
+            let want = d * v / r;
+            if (want - w).abs() < 0.12 && t > 0.05 { break; }
+            b += (((want - w) * k / 2.0).clamp(-lim, lim) - b) * lag(dt, 0.5 / k);
+            w += b * dt; phi += w * dt; v += (goal - v) * lag(dt, 0.8);
+            x += phi.cos() * v * dt; y += phi.sin() * v * dt; t += dt; l += v * dt / s;
+            if l * 2.0 > line.len() as f32 { line.push([x, y]); }
+            if (t * 60.0) as u32 % 6 == 0 && !self.fits(x, y, s * 0.8 + self.pad) { return None; }
+        }
+        Some(([x - phi.sin() * d * r, y + phi.cos() * d * r], t, line))
+    }
+
     /// Сколько раз новая дуга пройдёт сквозь собственную колонну. Считаем вперёд: где будет ведущий и где в этот миг хвост.
-    fn crossing(&self, c: [f32; 2], d: f32, r: f32) -> f32 {
+    fn crossing(&self, line: &[[f32; 2]], c: [f32; 2], d: f32, r: f32) -> f32 {
         let s = self.scale;
         if self.tail.is_empty() { return 0.0; }
-        let a0 = (self.y - c[1]).atan2(self.x - c[0]);
-        let (mut hits, mut l) = (0.0, 2.6f32);
-        while l < std::f32::consts::TAU * r / s {
-            let a = a0 + d * l * s / r;
-            let p = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+        let from = line.last().copied().unwrap_or([self.x, self.y]);
+        let a0 = (from[1] - c[1]).atan2(from[0] - c[0]);
+        let (mut hits, mut k) = (0.0, 4usize);
+        // сначала сама перекладка, потом круг; точки через каждые полдлины s
+        while (k as f32) < line.len() as f32 + std::f32::consts::TAU * r / s * 2.0 {
+            let l = k as f32 * 0.5;
+            let p = line.get(k).copied().unwrap_or_else(|| { let a = a0 + d * (k + 1 - line.len()) as f32 * 0.5 * s / r; [c[0] + r * a.cos(), c[1] + r * a.sin()] });
             for b in &self.tail {
                 if *b <= l { continue; }
                 if let Some(q) = self.trail.get(((b - l) * 2.0) as usize) { if (p[0] - q[0]).hypot(p[1] - q[1]) < s * 2.1 { hits += 1.0; } }
             }
-            l += 0.5;
+            k += 1;
         }
         hits
     }
@@ -215,7 +259,7 @@ impl Sim {
 
     fn start_drift(&mut self) {
         self.dir = if self.rng.f() < 0.5 { 1.0 } else { -1.0 };
-        let t = self.rng.r(0.34, 0.46);
+        let t = self.rng.r(0.62, 0.82) * self.tune.weight.powf(0.35);
         self.set(Mode::Feint, t);
     }
 
@@ -237,7 +281,7 @@ impl Sim {
         let Some(c) = self.cursor_in else { return };
         let c = [c[0], c[1] / self.ky];
         let last = self.cur.replace(c).unwrap_or(c);
-        for k in 0..2 { self.cur_v[k] += ((c[k] - last[k]) / dt.max(1e-3) - self.cur_v[k]) * lag(dt, 0.09); }
+        for k in 0..2 { self.cur_v[k] += ((c[k] - last[k]) / dt.max(1e-3) - self.cur_v[k]) * lag(dt, 0.16); }
         let speed = self.cur_v[0].hypot(self.cur_v[1]);
         if speed < s * 0.5 { self.still += dt } else { self.still = 0.0 }
         // музыки нет и мышь давно не трогали: паркуемся
@@ -252,18 +296,21 @@ impl Sim {
                 let a = |p: [f32; 2]| (p[1] - self.center[1]).atan2(p[0] - self.center[0]);
                 let left = (self.dir * (a(self.anchor) - a([self.x, self.y]))).rem_euclid(std::f32::consts::TAU);
                 let lap = std::f32::consts::TAU * self.radius / self.v.max(s);
-                if self.in_mode > lap * 0.45 && left * self.radius / self.v.max(s) < 0.34 * self.tune.weight.sqrt() {
-                    for k in 0..2 { self.center[k] = 2.0 * self.anchor[k] - self.center[k]; }
+                if self.in_mode > lap * 0.45 && left * self.radius / self.v.max(s) < 0.42 * self.tune.weight.sqrt() {
+                    for k in 0..2 { self.home_c[k] = 2.0 * self.anchor[k] - self.home_c[k]; }
                     self.dir = -self.dir;
+                    (self.center, self.enter) = self.entry(self.dir, self.radius, 0.7).map_or((self.home_c, 0.8), |e| (e.0, e.1));
                     self.set(Mode::Eight, 0.0);
                     self.pops.push((0.05, 0.85)); // сброс газа в перекладке
                 }
             }
         }
+        // после перекладки круг лежит там, куда машина вышла, и понемногу сползает на своё место
+        if self.mode == Mode::Eight { for k in 0..2 { self.center[k] += (self.home_c[k] - self.center[k]) * lag(dt, 1.2); } }
         if self.mode == Mode::Chase && self.still > 0.30 {
             let d = if self.slide.abs() > 0.2 { self.slide.signum() } else if self.rng.f() < 0.5 { 1.0 } else { -1.0 };
             let m = self.home();
-            let r = (s * self.min_r.max(2.7)).min((m.x1 - m.x0) / 4.0 - s * 0.5).min((m.y1 - m.y0) / self.ky / 2.0 - s).max(s * 1.6);
+            let r = (s * self.min_r.max(2.9)).min((m.x1 - m.x0) / 4.0 - s * 0.5).min((m.y1 - m.y0) / self.ky / 2.0 - s).max(s * 1.6);
             let axis = [-self.phi.sin(), self.phi.cos()];
             let q = self.eight_center(c, axis, r);
             let dist = (q[0] - self.x).hypot(q[1] - self.y);
@@ -272,10 +319,11 @@ impl Sim {
             if dist < s * 0.9 + self.v * 0.12 || (dist < s * 2.2 && to.abs() > 1.2) {
                 self.anchor = q; self.target = c; self.radius = r; self.dir = d; self.angle = 1.0;
                 self.center = [q[0] + axis[0] * r * d, q[1] + axis[1] * r * d];
+                self.home_c = self.center; self.enter = 0.8;
                 self.set(Mode::Eight, 0.0);
             } else { self.target = q; return; }
         }
-        if self.mode == Mode::Chase { self.target = [c[0] + self.cur_v[0] * 0.12, c[1] + self.cur_v[1] * 0.12]; }
+        if self.mode == Mode::Chase { self.target = [c[0] + self.cur_v[0] * 0.25, c[1] + self.cur_v[1] * 0.25]; }
     }
 
     pub fn step(&mut self, dt: f32, f: &Features) {
@@ -315,76 +363,105 @@ impl Sim {
                     let g = wrap((self.roam[1] - self.y).atan2(self.roam[0] - self.x) - self.phi);
                     let swap = (beat && self.in_mode > 2.6 && self.rng.f() < 0.08) || (self.timer < 1.6 && self.in_mode > 2.2 && g.abs() < 0.25);
                     if i < 0.34 { self.cruise(); }
-                    else if drop { let d = self.dir; self.plan(&[d], true, i); }
+                    else if drop { let d = self.dir; self.careful = true; self.plan(&[d], true, i); self.careful = false; }
                     else if self.timer <= 0.0 || swap {
                         let d = self.dir;
                         // чаще перекладка в другую сторону, иначе новая дуга туда же, иначе выход
-                        let ok = if self.rng.f() < 0.8 { self.plan(&[-d], false, i) || self.plan(&[d], false, i) } else { self.plan(&[d], false, i) || self.plan(&[-d], false, i) };
+                        let d = if self.rng.f() < 0.8 { -d } else { d };
+                        self.careful = !self.tail.is_empty();
+                        let mut ok = self.careful && (self.plan(&[d], false, i) || self.plan(&[-d], false, i));
+                        self.careful = false;
+                        // пока любая новая дуга режет хвост колонны, остаёмся на этой
+                        if !ok && !self.tail.is_empty() && self.in_mode < 25.0 { self.timer = 0.3; ok = true; }
+                        let ok = ok || self.plan(&[d], false, i) || self.plan(&[-d], false, i);
                         if !ok { self.cruise(); self.dizzy = 0.8; }
                     }
                 }
                 Mode::Recover => if self.fits(self.x, self.y, s * 1.7 + self.pad) || self.timer <= 0.0 { self.cruise(); },
                 Mode::Chase | Mode::Eight | Mode::Track | Mode::Manual => { self.cur = None; self.cruise(); }
             }
-            if self.mode != Mode::Recover && !self.fits(self.x, self.y, s * if self.mode == Mode::Drift { 0.72 } else { 1.0 } + self.pad) && {
+            let ahead = if self.mode == Mode::Drift { 0.0 } else { self.v * 0.5 }; // тяжёлой машине край виден заранее
+            if self.mode != Mode::Recover && !self.fits(self.x + self.phi.cos() * ahead, self.y + self.phi.sin() * ahead, s * if self.mode == Mode::Drift { 0.72 } else { 1.0 } + self.pad) && {
                 let r = self.home(); // едем наружу?
                 let (cx, cy) = ((r.x0 + r.x1) / 2.0 - self.x, (r.y0 + r.y1) / 2.0 / self.ky - self.y);
                 self.phi.cos() * cx + self.phi.sin() * cy < 0.0 || self.mode != Mode::Drift
             } {
                 let r = self.home();
                 self.target = [(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 / self.ky];
-                self.set(Mode::Recover, 1.8);
+                self.set(Mode::Recover, 2.4);
             }
         }
 
         // --- куда рулим и с какой скоростью ---
         self.kick = (self.kick - dt * 1.4).max(0.0);
         if drop { self.kick = 1.0; }
-        let to = wrap((self.target[1] - self.y).atan2(self.target[0] - self.x) - self.phi);
+        let mut to = wrap((self.target[1] - self.y).atan2(self.target[0] - self.x) - self.phi);
+        // цель позади: продолжаем поворачивать туда же, куда уже поворачиваем, а не мечемся
+        if to.abs() > 2.0 && to * self.omega < 0.0 && self.omega.abs() > 0.25 { to += std::f32::consts::TAU * self.omega.signum(); }
         let tn = self.tune;
+        let heavy = tn.weight.sqrt();
+        self.bass += (f.bass - self.bass) * lag(dt, 0.30);
         let mut alat = self.lateral(i) * 0.62 * tn.speed.max(1.0);
         let (mut vt, want, bt);
+        // чего ждать от своего места в строю: скорость вращения кузова, её изменение, изменение поворота
+        let (mut ahead, mut hint) = ((0.0, 0.0, 0.0), 0.0);
         match self.mode {
             Mode::Park | Mode::Manual => { vt = 0.0; want = 0.0; bt = 0.0; }
             Mode::Cruise => {
-                vt = s * (1.1 + 6.5 * i) * tn.speed;
+                vt = s * (1.1 + 6.0 * i) * tn.speed;
                 if to.abs() > 0.9 { vt = vt.min(s * 3.2); }
-                want = to * 1.7; bt = self.omega * 0.07;
+                want = (to * 1.4).clamp(-1.7, 1.7); bt = self.omega * 0.07;
             }
-            Mode::Recover => { vt = s * 2.6; want = if self.ghost { let k = self.v / (s * 1.8); (to * 3.0).clamp(-k, k) } else { to * 3.0 }; bt = self.omega * 0.05; alat = 11.0; }
-            Mode::Feint => { vt = s * (3.0 + 2.5 * i); want = -self.dir * 1.5; bt = -self.dir * 0.22; }
+            Mode::Recover => { vt = s * 2.6; want = if self.ghost { let k = self.v / (s * 1.8); (to * 2.4).clamp(-k, k) } else { (to * 2.4).clamp(-2.4, 2.4) }; bt = self.omega * 0.05; alat = 10.0; }
+            Mode::Feint => { vt = s * (3.0 + 2.5 * i); want = -self.dir * 1.0; bt = -self.dir * 0.26; }
             Mode::Chase => {
                 let d = (self.target[0] - self.x).hypot(self.target[1] - self.y);
-                vt = (d * 1.7 + 0.5 * self.cur_v[0].hypot(self.cur_v[1])).clamp(s * 2.0, s * (8.0 + 5.0 * i) * tn.speed.max(0.4));
-                if to.abs() > 0.8 { vt = vt.min(s * 5.5); }
-                want = if self.ghost { let k = self.v / (s * (self.min_r * 0.92).max(1.8)); (to * 3.2).clamp(-k, k) } else { to * 3.2 }; alat = 12.5;
+                vt = (d * 1.4 + 0.5 * self.cur_v[0].hypot(self.cur_v[1])).clamp(s * 2.0, s * (7.4 + 4.6 * i) * tn.speed.max(0.4));
+                if to.abs() > 0.8 { vt = vt.min(s * 5.0); }
+                let k = if self.ghost { (self.v / (s * (self.min_r * 0.92).max(1.8))).min(2.3) } else { 2.3 };
+                want = (to * 2.4).clamp(-k, k); alat = 11.0;
                 // курсор ушёл с прямой: срываем зад и держим занос, пока не довернём
                 let need = if to.abs() < 0.13 { 0.0 } else { (to * 1.35).clamp(-1.0, 1.0) };
-                self.slide += (need - self.slide) * lag(dt, if need.abs() > self.slide.abs() || need * self.slide < 0.0 { 0.10 } else { 0.50 });
+                self.slide += (need - self.slide) * lag(dt, if need.abs() > self.slide.abs() || need * self.slide < 0.0 { 0.24 } else { 0.70 } * heavy);
                 bt = self.slide * 0.98 * (self.v / (s * 2.6)).min(1.0);
             }
             Mode::Track => {
-                let t = self.track.unwrap_or(Track { x: self.x, y: self.y, phi: self.phi, v: 0.0, omega: 0.0, beta: 0.0 });
+                let t = self.track.unwrap_or(Track { x: self.x, y: self.y, phi: self.phi, v: 0.0, omega: 0.0, beta: 0.0, bend: 0.0, yaw: 0.0, turn: 0.0, acc: 0.0 });
                 let (tc, ts) = (t.phi.cos(), t.phi.sin());
                 let (dx, dy) = (self.x - t.x, self.y - t.y);
-                let (along, lat) = (dx * tc + dy * ts, dy * tc - dx * ts);
                 let off = wrap(t.phi - self.phi);
-                let d = dx.hypot(dy);
-                let waiting = along > 0.0 && lat.abs() < s * 2.2 && off.abs() < 1.2; // обогнал своё место: притормозить и дождаться
-                let near = if waiting { 1.0 } else { let u = ((s * 4.2 - d) / (s * 2.6)).clamp(0.0, 1.0) * ((1.9 - off.abs()) / 0.7).clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
-                // на месте: повторяем дугу ведущего и гасим мелкие ошибки
-                let on_w = t.omega + 3.4 * off - 3.4 * lat / self.v.max(s * 2.0);
-                let on_v = (t.v - 2.4 * along).clamp(s * 0.5 * (t.v / s).min(1.0), t.v + s * 5.0);
-                // далеко: едем наперерез
-                let lead = (d * 0.35).min(t.v * 0.6);
-                let aim = wrap((t.y + ts * lead - self.y).atan2(t.x + tc * lead - self.x) - self.phi);
-                let mut far_v = (d * 1.5 + t.v * 0.5).clamp(s * 1.5, s * (9.0 + 4.0 * i) * tn.speed.max(0.6));
-                if aim.abs() > 0.8 { far_v = far_v.min(s * 4.2); }
-                want = on_w * near + aim * 3.4 * (1.0 - near);
-                vt = on_v * near + far_v * (1.0 - near);
-                alat = 18.0 * (tn.speed * tn.speed).max(1.0);
-                bt = (t.beta * near + (self.omega * 0.26).clamp(-0.85, 0.85) * (1.0 - near) * ((i - 0.3) * 4.0).clamp(0.0, 1.0)) * (self.v / (s * 2.2)).min(1.0);
-                let ok = near > 0.9 && d < s * 1.1;
+                let d = dx.hypot(dy) / s;
+                let near = { let u = ((4.2 - d) / 2.6).clamp(0.0, 1.0) * ((1.9 - off.abs()) / 0.7).clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) };
+                self.near += (near - self.near) * lag(dt, 0.25);
+                let near = self.near;
+                // Прийти в точку места за T секунд сразу с нужной скоростью и направлением: такая сила растёт и гаснет
+                // сама собой. Издалека времени даём больше и целимся туда, где место окажется к тому моменту.
+                let time = 1.2 + ((d - 1.0).max(0.0) * 0.12).min(0.6);
+                let (px, py) = (self.phi.cos() * self.v, self.phi.sin() * self.v);
+                let (rx, ry) = (tc * t.v, ts * t.v);
+                let hold = [t.acc * tc - ts * t.v * t.omega, t.acc * ts + tc * t.v * t.omega];
+                let far = ((d - 2.0) / 3.5).clamp(0.0, 1.0);
+                let turn = (t.omega * time).clamp(-2.4, 2.4);
+                let (chord, half) = (if turn.abs() < 1e-3 { 1.0 } else { (turn / 2.0).sin() / (turn / 2.0) } * t.v * time, t.phi + turn / 2.0);
+                let (ex, ey) = ((t.phi + turn).cos() * t.v, (t.phi + turn).sin() * t.v);
+                let meet = [6.0 * chord * half.cos() / (time * time) - (4.0 * rx + 2.0 * ex) / time, 6.0 * chord * half.sin() / (time * time) - (4.0 * ry + 2.0 * ey) / time];
+                let ax = hold[0] + (meet[0] - hold[0]) * far - 6.0 * dx / (time * time) + 4.0 * (rx - px) / time;
+                let ay = hold[1] + (meet[1] - hold[1]) * far - 6.0 * dy / (time * time) + 4.0 * (ry - py) / time;
+                alat = 13.0 * (tn.speed * tn.speed).max(1.0);
+                let cut = (alat * s / ax.hypot(ay).max(1.0)).min(1.0);
+                let (ax, ay) = (ax * cut, ay * cut);
+                let along = ax * self.phi.cos() + ay * self.phi.sin();
+                let side = ay * self.phi.cos() - ax * self.phi.sin();
+                // место уезжает назад: сбавляем ход и разворачиваемся, а не пятимся
+                let back = ((off.abs() - 1.2) / 0.8).clamp(0.0, 1.0);
+                want = (side / self.v.max(s * 1.5) + off.signum() * 1.2 * back).clamp(-2.6, 2.6);
+                vt = (self.v + along / 5.0).clamp((t.v * 0.4).min(s * 1.4), s * (8.0 + 4.0 * i) * tn.speed.max(0.6));
+                // в строю кузов смотрит туда же, куда у ведущего, даже если сама машина ещё подруливает к месту
+                let k = (self.v / (s * 2.2)).min(1.0);
+                let own = (t.beta * k + off * 0.8).clamp(-1.36, 1.36);
+                bt = own * near + (self.omega * 0.26).clamp(-0.85, 0.85) * (1.0 - near) * ((i - 0.3) * 4.0).clamp(0.0, 1.0) * k;
+                ahead = (t.yaw - t.omega, t.turn - t.bend, t.bend); hint = near * k;
+                let ok = near > 0.9 && d < 1.1;
                 self.locked += (ok as u8 as f32 - self.locked) * lag(dt, 0.35);
             }
             Mode::Drift | Mode::Eight => {
@@ -392,12 +469,14 @@ impl Sim {
                 let (rx, ry) = (self.x - self.center[0], self.y - self.center[1]);
                 let e = (rx.hypot(ry) - self.radius) / self.radius;
                 let tangent = ry.atan2(rx) + self.dir * std::f32::consts::FRAC_PI_2;
-                let aim = tangent + self.dir * (e * 1.5).clamp(-0.7, 0.8);
-                vt = self.drift_speed(i) * (1.0 + 0.06 * f.bass);
-                want = self.dir * self.v / self.radius + 2.4 * wrap(aim - self.phi);
+                let aim = tangent + self.dir * (e * 1.3).clamp(-0.6, 0.7);
+                vt = self.drift_speed(i) * (1.0 + 0.06 * self.bass);
+                // пока идёт перекладка, круг ещё впереди: поправки включаются, когда машина на него вышла
+                let u = ((self.in_mode - self.enter * 0.5) / (self.enter * 0.7 + 0.1)).clamp(0.0, 1.0);
+                want = self.dir * self.v / self.radius + (1.8 * wrap(aim - self.phi)).clamp(-1.2, 1.2) * u * u * (3.0 - 2.0 * u);
                 alat = self.lateral(i) * 1.25 * (tn.speed * tn.speed).max(1.0);
                 // водитель всё время чуть подрабатывает газом, угол дышит
-                let live = 0.07 * (self.time * 2.3).sin() + 0.04 * (self.time * 5.1).sin() + 0.07 * f.bass * i;
+                let live = 0.07 * (self.time * 1.5).sin() + 0.035 * (self.time * 2.9).sin() + 0.07 * self.bass * i;
                 bt = self.dir * (self.angle + live) * (self.v / (s * 2.4)).min(1.0);
             }
         }
@@ -409,38 +488,80 @@ impl Sim {
         let tracking = self.mode == Mode::Track;
         // угол ведущего уже учитывает ползунок
         let bt = if tracking { bt } else { bt * tn.drift }.clamp(-1.36, 1.36);
-        let slow = if self.mode == Mode::Park { 1.0 } else { self.dodge.1 };
-        vt *= slow;
-        let want = want + self.dodge.0 * if matches!(self.mode, Mode::Drift | Mode::Feint) { 0.7 } else { 1.0 };
+        // уклонение появляется и пропадает не за один кадр
+        let goal = if self.mode == Mode::Park { (0.0, 1.0) } else { self.dodge };
+        self.evade.0 += (goal.0 - self.evade.0) * lag(dt, if goal.0.abs() > self.evade.0.abs() { 0.10 } else { 0.35 });
+        self.evade.1 += (goal.1 - self.evade.1) * lag(dt, if goal.1 < self.evade.1 { 0.08 } else { 0.40 });
+        let slow = self.evade.1;
+        vt = (vt * slow).min(self.cap);
+        let want = want + self.evade.0 * if matches!(self.mode, Mode::Drift | Mode::Feint) { 0.7 } else { 1.0 };
         let drifting = matches!(self.mode, Mode::Drift | Mode::Eight) || (self.mode == Mode::Chase && self.slide.abs() > 0.35) || (tracking && bt.abs() > 0.3);
 
         // --- масса: разгон и торможение не мгновенные, занос съедает скорость ---
         let scrub = self.beta.abs().sin();
-        if drifting { vt *= 1.0 - 0.10 * scrub; }
-        let acc = if self.mode == Mode::Park { 3.4 } else if vt > self.v { (2.2 + 3.6 * i + 3.0 * self.kick) * if following { 1.7 } else { 1.0 } } else { (2.4 + 2.0 * scrub) * if following { 2.6 } else { 1.0 } } * s / tn.weight * tn.speed.max(1.0);
-        let acc = if tracking { acc.max(s * 11.0) } else if slow < 0.9 { acc.max(s * 8.0) } else { acc };
-        let dv = (vt - self.v).clamp(-acc * dt, acc * dt);
-        self.v = (self.v + dv).max(0.0);
+        if drifting && !tracking { vt *= 1.0 - 0.10 * scrub; }
+        let acc = if self.mode == Mode::Park { 3.4 } else if vt > self.v { (2.2 + 3.6 * i + 3.0 * self.kick) * if following { 1.5 } else { 1.0 } } else { (2.4 + 2.0 * scrub) * if following { 2.2 } else { 1.0 } } * s / tn.weight * tn.speed.max(1.0);
+        let acc = if tracking { acc.max(s * 10.0) } else if slow < 0.9 { acc.max(s * 7.0) } else { acc };
+        // педаль тоже нажимают не мгновенно
+        let push = ((vt - self.v) * 5.0).clamp(-acc, acc);
+        self.pull += (push - self.pull) * lag(dt, 0.12 * heavy);
+        let old = self.v;
+        self.v = (self.v + self.pull * dt).max(0.0);
+        if self.mode == Mode::Park && self.v < s * 0.02 { self.v = 0.0; self.pull = 0.0; }
+        let dv = self.v - old;
 
-        // траектория: центростремительная сила ограничена и нарастает не сразу
+        // траектория: центростремительная сила ограничена, а руль выкручивается не сразу
         let lim = alat * s / self.v.max(s * 0.8);
         let want = want.clamp(-lim, lim) * (self.v / (s * 1.0)).min(1.0);
-        self.omega += (want - self.omega) * lag(dt, if tracking { 0.10 } else if following { 0.20 } else if drifting { 0.30 } else { 0.22 } * tn.weight.sqrt());
+        let (k, top) = self.helm();
+        let top = if tracking { top * 2.3 } else if following { top * 1.4 } else { top };
+        let bend = ((want - self.omega) * k / 2.0 + ahead.2 * hint).clamp(-top, top);
+        self.bend += (bend - self.bend) * lag(dt, 0.5 / k);
+        self.omega += self.bend * dt;
         self.phi = wrap(self.phi + self.omega * dt);
 
-        // кузов: момент инерции. Угол набирается и гасится с раскачкой, как при переносе веса
-        let torque = ((13.0 * (bt - self.beta)) / tn.weight + 5.2 * (self.omega - self.yaw) / tn.weight.sqrt()).clamp(-15.0 / tn.weight, 15.0 / tn.weight);
-        // в строю водитель заранее знает, что сделает ведущий, поэтому работает рулём резче
-        let torque = if tracking { (30.0 * (bt - self.beta) + 8.5 * (self.omega - self.yaw)).clamp(-34.0, 34.0) } else { torque };
-        self.yaw += torque * dt;
-        self.beta = (self.beta + (self.yaw - self.omega) * dt).clamp(-1.45, 1.45);
+        // кузов: момент инерции. Сначала выбираем, как быстро доворачивать (чем ближе к цели, тем медленнее),
+        // потом раскручиваем кузов до этой скорости с ограниченным и плавно растущим усилием
+        let most = if tracking { 8.5 } else { 6.8 } / tn.weight; // предел углового ускорения, рад/с²
+        let e = bt - self.beta;
+        let rate = (e.abs() * 2.9 / heavy).min((1.1 * most * e.abs()).sqrt()).min(if tracking { 2.2 } else { 1.7 } / tn.weight.powf(0.35)) * e.signum();
+        let k = 9.0 / heavy;
+        let spin = (self.omega + ahead.0 * hint + rate).clamp(-4.0, 4.0);
+        let turn = ((spin - self.yaw) * k / 2.0 + self.bend * 0.6 + ahead.1 * hint * 0.8).clamp(-most, most);
+        self.turn += (turn - self.turn) * lag(dt, 0.5 / k);
+        self.yaw += self.turn * dt;
+        self.beta = wrap(self.beta + (self.yaw - self.omega) * dt);
+        // дальше боком не бывает: траектория сама плавно тянется за кузовом
+        let over = self.beta - self.beta.clamp(-1.40, 1.40);
+        let pull = (over * 6.0).clamp(-3.0, 3.0) * dt;
+        self.beta -= pull; self.phi = wrap(self.phi + pull);
 
         self.body(dt, i, dv, acc, drifting, beat, drop);
+    }
+
+    /// Край экрана близко, а машина всё ещё едет в него: гасим то, что направлено в стену, заранее и плавно.
+    fn near_wall(&mut self) {
+        let s = self.scale;
+        let (mut vx, mut vy) = (self.phi.cos() * self.v, self.phi.sin() * self.v);
+        let r = self.home();
+        let brake = |v: f32, d: f32, free: bool| { let top = (2.0 * 9.0 * s * d.max(0.0)).sqrt(); if free || v <= top { v } else { top } };
+        let sy = self.y * self.ky;
+        let m = s * 0.55;
+        let side = |dx: f32, dy: f32| self.on_screen(self.x + dx * s * 0.6 + dx * (if dx > 0.0 { r.x1 - self.x } else { self.x - r.x0 }).max(0.0), sy + dy * s * 0.6 + dy * (if dy > 0.0 { r.y1 - sy } else { sy - r.y0 }).max(0.0));
+        vx = if vx > 0.0 { brake(vx, r.x1 - m - self.x, side(1.0, 0.0)) } else { -brake(-vx, self.x - r.x0 - m, side(-1.0, 0.0)) };
+        vy = if vy > 0.0 { brake(vy, (r.y1 - sy) / self.ky - m, side(0.0, 1.0)) } else { -brake(-vy, (sy - r.y0) / self.ky - m, side(0.0, -1.0)) };
+        let v = vx.hypot(vy);
+        if (v - self.v).abs() < s * 1e-4 || v < s * 0.05 { return; }
+        // кузов остаётся как стоял, меняется только направление хода
+        let phi = vy.atan2(vx);
+        self.beta = wrap(self.beta + self.phi - phi);
+        (self.phi, self.v) = (phi, v);
     }
 
     /// Общее для любой езды: сдвиг, края экрана, подвеска, колёса, выхлоп.
     fn body(&mut self, dt: f32, i: f32, dv: f32, acc: f32, drifting: bool, beat: bool, drop: bool) {
         let s = self.scale;
+        if self.hands.is_none() && self.mode != Mode::Park { self.near_wall(); }
         self.x += self.phi.cos() * self.v * dt;
         self.y += self.phi.sin() * self.v * dt;
         if !self.fits(self.x, self.y, s * 0.5) { // подстраховка у самого края
@@ -462,7 +583,7 @@ impl Sim {
                 let to = match (hx, hy) { (true, true) => mid[1].atan2(mid[0]), (true, _) => half * if th.sin() >= 0.0 { 1.0 } else { -1.0 }, (_, true) => if th.cos() >= 0.0 { 0.0 } else { half * 2.0 }, _ => th };
                 let out = if hx { th.cos() * mid[0] } else { 0.0 } < 0.0 || if hy { th.sin() * mid[1] } else { 0.0 } < 0.0;
                 let gas = self.hands.map_or(0.0, |h| h.gas);
-                let th = if out { wrap(th + wrap(to - th).clamp(-3.4 * dt, 3.4 * dt) * gas) } else { th };
+                self.rub = (if out { (wrap(to - th) * 5.0).clamp(-3.0, 3.0) * gas } else { 0.0 }, 0.12);
                 let (vf, vr) = (vx * th.cos() + vy * th.sin(), vy * th.cos() - vx * th.sin());
                 let v = vf.hypot(vr);
                 if vf >= 0.0 { self.v = v; self.beta = (-vr).atan2(vf); } else { self.v = -v; self.beta = vr.atan2(-vf); }
@@ -473,13 +594,14 @@ impl Sim {
 
         // --- подвеска: крен и клевок с раскачкой ---
         let lat = (self.omega * self.v / s / 9.0).clamp(-1.3, 1.3);
-        self.roll_v += ((lat - self.roll) * 60.0 - self.roll_v * 5.5) * dt;
+        self.roll_v += ((lat - self.roll) * 38.0 - self.roll_v * 6.6) * dt;
         self.roll += self.roll_v * dt;
         let lon = -(dv / dt.max(1e-4) / s / 7.0).clamp(-1.0, 1.0);
-        self.pitch_v += ((lon - self.pitch) * 70.0 - self.pitch_v * 6.0) * dt;
+        self.pitch_v += ((lon - self.pitch) * 46.0 - self.pitch_v * 7.0) * dt;
         self.pitch += self.pitch_v * dt;
-        let steer = if self.beta.abs() > 0.25 { -self.beta * 0.85 } else { (self.omega * s * 1.2 / self.v.max(s)).atan() * 1.3 };
-        self.steer += (steer.clamp(-0.72, 0.72) - self.steer) * lag(dt, 0.09);
+        let slip = ((self.beta.abs() - 0.12) / 0.26).clamp(0.0, 1.0);
+        let steer = -self.beta * 0.85 * slip + (self.omega * s * 1.2 / self.v.max(s)).atan() * 1.3 * (1.0 - slip);
+        self.steer += (steer.clamp(-0.72, 0.72) - self.steer) * lag(dt, 0.14);
         let wheel_v = self.v * if drifting { 1.9 } else { 1.0 };
         self.spin = (self.spin + wheel_v / s / 0.235 * dt).rem_euclid(std::f32::consts::TAU);
         let br = (dv < -0.3 * acc * dt && !drifting) || (self.mode == Mode::Drift && self.in_mode < 0.22);
@@ -499,35 +621,47 @@ impl Sim {
     /// с газом и рулём задняя ось срывается, ручник срывает её сразу.
     fn manual(&mut self, dt: f32, i: f32, h: Hands) {
         let (s, tn) = (self.scale, self.tune);
-        if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; self.yaw = self.omega; }
+        if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; self.feet = (0.0, 0.0); }
         let mut th = self.phi + self.beta;
         // скорость в осях машины: вперёд и вправо
         let (mut vf, mut vr) = (self.v * self.beta.cos() / s, -self.v * self.beta.sin() / s);
         let (old, top) = (vf, 10.5 * tn.speed);
-        if h.gas > 0.0 { vf += h.gas * if vf < 0.0 { 15.0 } else { 8.5 * (1.0 - vf / top).max(0.0) + 0.6 } * dt; }
-        if h.brake > 0.0 { vf -= h.brake * if vf > 0.15 { 15.0 } else { 6.0 * (1.0 + vf / 4.0).max(0.0) } * dt; }
+        // педали и руль тяжёлые: усилие нарастает за доли секунды, поэтому машина трогается и поворачивает без толчка
+        let heavy = tn.weight.powf(0.4);
+        let foot = |now: f32, to: f32| { let v = now + (to - now) * lag(dt, 0.10 * heavy); if to == 0.0 && v < 0.02 { 0.0 } else { v } };
+        self.feet = (foot(self.feet.0, h.gas), foot(self.feet.1, h.brake));
+        let (gas, brake) = self.feet;
+        if gas > 0.0 { vf += gas * if vf < 0.0 { 15.0 } else { 7.6 * (1.0 - vf / top).max(0.0) + 0.6 } / heavy * dt; }
+        if brake > 0.0 { vf -= brake * if vf > 0.15 { 13.0 } else { 6.0 * (1.0 + vf / 4.0).max(0.0) } / heavy * dt; }
         vf -= vf * if h.hand { 0.75 } else if h.gas > 0.0 { 0.08 } else { 0.55 } * dt;
         if h.gas == 0.0 && h.brake == 0.0 && vf.abs() < 0.12 { vf = 0.0; }
         // руль: чем быстрее, тем шире дуга; в заносе и с ручником кузов вертится охотнее
         let sliding = (vr.abs() / (vf.abs() + 1.0)).min(1.0) * tn.drift.min(1.2);
-        let turn = (vf / 1.35).clamp(-2.9, 2.9) / (1.0 + (vf.abs() - 5.0).max(0.0) * 0.045);
+        let turn = (vf / 1.4).clamp(-2.6, 2.6) / (1.0 + (vf.abs() - 5.0).max(0.0) * 0.045);
         let want = h.steer * turn * (1.0 + 0.45 * sliding + if h.hand { 0.55 } else { 0.0 });
-        self.yaw += (want - self.yaw) * lag(dt, if h.hand { 0.13 } else { 0.17 } * tn.weight.sqrt());
-        th = wrap(th + self.yaw * dt);
+        // кузов раскручивается и останавливается с разгоном, а не сразу
+        let k = if h.hand { 11.0 } else { 9.0 } / tn.weight.sqrt();
+        self.turn += (((want - self.yaw) * k / 2.0).clamp(-16.0, 16.0) - self.turn) * lag(dt, 0.5 / k);
+        self.yaw += self.turn * dt;
+        // стена доворачивает кузов плавно и ещё мгновение после касания: иначе на каждом кадре то есть, то нет
+        self.rub.1 -= dt;
+        self.scrape += (if self.rub.1 > 0.0 { self.rub.0 } else { 0.0 } - self.scrape) * lag(dt, 0.12);
+        let spin = self.yaw + self.scrape;
+        th = wrap(th + spin * dt);
         // кузов повернулся, а машина ещё летит туда же, куда летела
-        let (sn, cs) = (self.yaw * dt).sin_cos();
+        let (sn, cs) = (spin * dt).sin_cos();
         (vf, vr) = (vf * cs + vr * sn, vr * cs - vf * sn);
-        let push = h.gas * (h.steer.abs() * 0.75 + sliding * 0.6).min(1.0) * ((vf - 3.0) / 3.0).clamp(0.0, 1.0) * tn.drift.min(1.5);
-        let grip = if h.hand { 0.9 } else { 7.5 - 5.9 * push.min(1.0) } / tn.weight.powf(0.35);
+        let push = gas * (h.steer.abs() * 0.75 + sliding * 0.6).min(1.0) * ((vf - 3.0) / 3.0).clamp(0.0, 1.0) * tn.drift.min(1.5);
+        let grip = if h.hand { 0.9 } else { 6.6 - 5.2 * push.min(1.0) } / tn.weight.powf(0.35);
         let lost = vr * lag(dt, 1.0 / grip);
         vr -= lost;
         // то, что шины погасили поперёк, отчасти возвращается вперёд: занос не съедает весь ход
-        if vf > 0.5 { vf = (vf + lost.abs() * 0.55 * h.gas).min(top * 1.05); }
+        if vf > 0.5 { vf = (vf + lost.abs() * 0.55 * gas).min(top * 1.05); }
         let v = vf.hypot(vr);
         if vf >= -0.05 { self.v = v * s; self.beta = (-vr).atan2(vf.max(0.0)); } else { self.v = -v * s; self.beta = vr.atan2(-vf); }
         if v < 0.02 { self.beta = 0.0; self.v = 0.0; }
         self.phi = wrap(th - self.beta);
-        self.omega = self.yaw;
+        (self.omega, self.bend, self.pull) = (spin, self.turn, 0.0);
         // сброс газа на скорости: выхлоп хлопает
         if self.was_gas > 0.5 && h.gas < 0.5 && vf > 5.0 && self.since_pop > 0.5 && self.tune.fire_rate > 0.0 {
             self.since_pop = 0.0;
@@ -539,7 +673,7 @@ impl Sim {
         self.mute = true;
         let slip = self.v > 0.0 && self.beta.abs() > 0.3;
         self.body(dt, i.max(0.35), (vf - old) * s, s * 7.0, slip, false, false);
-        self.steer += (h.steer * 0.62 - self.steer) * lag(dt, 0.05);
+        self.steer += (h.steer * 0.62 - self.steer) * lag(dt, 0.09);
         if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
     }
     pub fn bang(&mut self) { if self.since_pop > 0.12 { self.since_pop = 0.0; let p = self.rng.r(0.95, 1.35); self.pops.push((0.0, p)); } }
@@ -670,6 +804,14 @@ impl Sim {
     }
 
     pub fn omega(&self) -> f32 { self.omega }
+    /// Вращение кузова и ускорения поворота: по ним остальные знают, что ведущий сделает дальше.
+    pub fn motion(&self) -> (f32, f32, f32) { (self.bend, self.yaw, self.turn) }
+    pub fn pull(&self) -> f32 { self.pull }
+    /// Продолжить движение другой машины с того же места.
+    pub fn copy_motion(&mut self, c: &Sim) {
+        (self.x, self.y, self.phi, self.v, self.beta) = (c.x, c.y, c.phi, c.v.max(0.0), c.beta);
+        (self.omega, self.yaw, self.bend, self.turn, self.pull) = (c.omega, c.yaw, c.bend, c.turn, c.pull);
+    }
     pub fn turn_radius(&self) -> f32 { self.radius }
     pub fn pop_in(&mut self, delay: f32, power: f32) { self.pops.push((delay, power)); }
     /// Сменился режим: забыть старый манёвр и выбрать новый.

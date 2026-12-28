@@ -18,7 +18,7 @@ fn shape(k: usize) -> (Vec<[f32; 2]>, f32) {
         4 => { // туда и обратно волной
             let m = 240;
             let mut v = vec![];
-            let wave = |x: f32| 0.24 * (x * 2.5 * PI).sin();
+            let wave = |x: f32| 0.22 * (x * 1.5 * PI).sin();
             for i in 0..m { let x = -1.6 + 3.2 * i as f32 / m as f32; v.push([x, -0.62 + wave(x)]); }
             for i in 0..60 { let a = -PI / 2.0 + PI * i as f32 / 60.0; v.push([1.6 + 0.62 * a.cos(), 0.62 * a.sin() + wave(1.6)]); }
             for i in 0..m { let x = 1.6 - 3.2 * i as f32 / m as f32; v.push([x, 0.62 + wave(x)]); }
@@ -26,7 +26,7 @@ fn shape(k: usize) -> (Vec<[f32; 2]>, f32) {
             (v, 1.2)
         }
         5 => (f(&|t| { let p = |v: f32| v.signum() * v.abs().powf(0.45); [1.25 * p(t.cos()), p(t.sin())] }), 1.35),
-        6 => (f(&|t| { let r = 1.0 + 0.30 * (5.0 * t).cos(); [r * t.cos(), r * t.sin()] }), 1.35),
+        6 => (f(&|t| { let r = 1.0 + 0.20 * (5.0 * t).cos(); [r * t.cos(), r * t.sin()] }), 1.35),
         7 => (f(&|t| { let t = t * 2.0; [t.cos() + 0.27 * (1.5 * t).cos(), t.sin() - 0.27 * (1.5 * t).sin()] }), 1.35),
         _ => { // гоночная трасса: шпильки, связка, длинная дуга
             let p = [[-1.7f32, 0.75], [-0.6, 0.85], [0.6, 0.8], [1.55, 0.85], [1.85, 0.35], [1.35, -0.02], [0.75, 0.12], [0.35, -0.25], [0.8, -0.62], [0.55, -0.92], [-0.1, -0.85], [-0.45, -0.35], [-0.95, -0.3], [-1.2, -0.75], [-1.7, -0.7], [-1.9, 0.05]];
@@ -73,6 +73,14 @@ fn resample(p: &[[f32; 2]], step: f32) -> Vec<[f32; 2]> {
     }).collect()
 }
 
+/// Скользящее среднее по кругу, r точек в каждую сторону.
+fn blur(v: &[f32], r: usize) -> Vec<f32> {
+    let n = v.len();
+    let r = r.clamp(1, (n - 1) / 2);
+    let mut sum: f64 = (0..=2 * r).map(|d| v[(n + d - r) % n] as f64).sum();
+    (0..n).map(|i| { let q = sum / (2 * r + 1) as f64; sum += v[(i + r + 1) % n] as f64 - v[(i + n - r) % n] as f64; q as f32 }).collect()
+}
+
 fn wrap(a: f32) -> f32 { (a + PI).rem_euclid(TAU) - PI }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,7 +107,7 @@ impl Route {
         for _ in 0..600 {
             let c = kappa(&p);
             let n = p.len();
-            let bad: Vec<bool> = (0..n).map(|i| c[i].abs() * s > 1.0 / 1.75).collect();
+            let bad: Vec<bool> = (0..n).map(|i| c[i].abs() * s > 1.0 / 2.3).collect();
             if !bad.iter().any(|b| *b) { break; }
             for _ in 0..4 { p = (0..n).map(|i| {
                 if !(0..13).any(|j| bad[(i + n + j - 6) % n]) { return p[i]; }
@@ -108,41 +116,59 @@ impl Route {
             }).collect(); }
             p = resample(&p, ds);
         }
+        // руль нельзя повернуть мгновенно: прямая переходит в дугу, а дуга в обратную дугу постепенно
+        for _ in 0..3 {
+            let r = (1.1 * s / ds) as usize;
+            let (x, y) = (blur(&p.iter().map(|q| q[0]).collect::<Vec<_>>(), r), blur(&p.iter().map(|q| q[1]).collect::<Vec<_>>(), r));
+            p = x.into_iter().zip(y).map(|(x, y)| [x, y]).collect();
+        }
+        let p = resample(&p, ds);
         // места совсем мало, и линия схлопнулась: остаётся круг
         if p.len() < 80 && k != 1 { return Route::new(1, center, w, h, s); }
         let n = p.len();
         let c = kappa(&p);
         let step = { let mut l = 0.0; for i in 0..n { let (a, b) = (p[i], p[(i + 1) % n]); l += (b[0] - a[0]).hypot(b[1] - a[1]); } l / n as f32 };
-        // скорость: в поворотах по сцеплению, между ними разгон и торможение
-        let mut v: Vec<f32> = c.iter().map(|k| (8.5 * s / k.abs().max(1e-5)).sqrt().min(6.6 * s)).collect();
-        let a2 = 2.0 * 5.0 * s * step;
-        for _ in 0..2 {
-            for i in 0..n { let j = (i + 1) % n; v[j] = v[j].min((v[i] * v[i] + a2).sqrt()); }
-            for i in (0..n).rev() { let j = (i + 1) % n; v[i] = v[i].min((v[j] * v[j] + a2).sqrt()); }
-        }
+        // повороты входят и выходят плавно, как руль в руках: кривизну сглаживаем вдоль линии
+        let c = blur(&c, (0.55 * s / step) as usize);
         let phi: Vec<f32> = (0..n).map(|i| { let (a, b) = (p[(i + n - 1) % n], p[(i + 1) % n]); (b[1] - a[1]).atan2(b[0] - a[0]) }).collect();
-        let mut t = vec![0.0f32];
-        for i in 0..n { t.push(t[i] + 2.0 * step / (v[i] + v[(i + 1) % n])); }
-        let period = t[n];
-        // пересчитать на равные доли секунды
-        let m = ((period / DT) as usize).max(30);
-        let mut j = 0;
-        let mut pts: Vec<Point> = (0..m).map(|i| {
-            let q = period * i as f32 / m as f32;
-            while j + 1 < n && t[j + 1] < q { j += 1; }
-            let u = (q - t[j]) / (t[j + 1] - t[j]).max(1e-6);
-            let k = (j + 1) % n;
-            let l = |a: f32, b: f32| a + (b - a) * u;
-            let (vv, kk) = (l(v[j], v[k]), l(c[j], c[k]));
-            Point { x: center[0] + l(p[j][0], p[k][0]), y: center[1] + l(p[j][1], p[k][1]), phi: phi[j] + wrap(phi[k] - phi[j]) * u, v: vv, omega: kk * vv, beta: 1.05 * (kk * s * 6.5).tanh() }
-        }).collect();
-        // угол набирается не мгновенно: сглаживаем по времени
-        for _ in 0..3 {
-            let b: Vec<f32> = pts.iter().map(|p| p.beta).collect();
-            let r = 9i32;
-            for i in 0..m { pts[i].beta = (-r..=r).map(|d| b[(i as i32 + d).rem_euclid(m as i32) as usize]).sum::<f32>() / (2 * r + 1) as f32; }
+        // едем быстро, а если кузову пришлось бы дёргаться, чуть сбрасываем скорость и ставим его боком мягче
+        let (mut grip, mut soft, mut lean) = (8.0f32, 0.17f32, 1.05f32);
+        loop {
+            // скорость: в поворотах по сцеплению, между ними разгон и торможение
+            let mut v: Vec<f32> = c.iter().map(|k| (grip * s / k.abs().max(1e-5)).sqrt().min(6.6 * s)).collect();
+            let a2 = 2.0 * 4.2 * s * step;
+            for _ in 0..2 {
+                for i in 0..n { let j = (i + 1) % n; v[j] = v[j].min((v[i] * v[i] + a2).sqrt()); }
+                for i in (0..n).rev() { let j = (i + 1) % n; v[i] = v[i].min((v[j] * v[j] + a2).sqrt()); }
+            }
+            let v = blur(&v, (0.5 * s / step) as usize);
+            let mut t = vec![0.0f32];
+            for i in 0..n { t.push(t[i] + 2.0 * step / (v[i] + v[(i + 1) % n])); }
+            let period = t[n];
+            // пересчитать на равные доли секунды
+            let m = ((period / DT) as usize).max(30);
+            let mut j = 0;
+            let mut pts: Vec<Point> = (0..m).map(|i| {
+                let q = period * i as f32 / m as f32;
+                while j + 1 < n && t[j + 1] < q { j += 1; }
+                let u = (q - t[j]) / (t[j + 1] - t[j]).max(1e-6);
+                let k = (j + 1) % n;
+                let l = |a: f32, b: f32| a + (b - a) * u;
+                let (vv, kk) = (l(v[j], v[k]), l(c[j], c[k]));
+                Point { x: center[0] + l(p[j][0], p[k][0]), y: center[1] + l(p[j][1], p[k][1]), phi: phi[j] + wrap(phi[k] - phi[j]) * u, v: vv, omega: kk * vv, beta: lean * (kk * s * 6.5).tanh() }
+            }).collect();
+            // угол набирается не мгновенно: сглаживаем по времени
+            let mut beta: Vec<f32> = pts.iter().map(|p| p.beta).collect();
+            for _ in 0..3 { beta = blur(&beta, (soft / DT) as usize); }
+            for (p, b) in pts.iter_mut().zip(&beta) { p.beta = *b; }
+            // самое резкое ускорение кузова за круг
+            let h = 4;
+            let yaw: Vec<f32> = (0..m).map(|i| pts[i].omega + (beta[(i + h) % m] - beta[(i + m - h) % m]) / (2 * h) as f32 / DT).collect();
+            let worst = (0..m).map(|i| ((yaw[(i + h) % m] - yaw[(i + m - h) % m]) / (2 * h) as f32 / DT).abs()).fold(0.0, f32::max);
+            if worst < 6.0 || lean < 0.8 { return Route { pts, period }; }
+            grip = (grip * 0.965).max(4.6); soft = (soft * 1.06).min(0.34);
+            if grip < 4.7 { lean *= 0.96; } // совсем часто петляет: и боком встаём меньше
         }
-        Route { pts, period }
     }
 
     pub fn at(&self, t: f32) -> Point {
