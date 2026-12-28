@@ -64,6 +64,19 @@ fn main() {
             }
             println!("plan={plan} n={n} sc={sc}: в строю {:.0}% касаний {:.1}% (глубже всего {:.2}) у края {:.1}% угол {:.0}° {:.1} мс mis={mis}", lock / fr_n as f32 * 100.0, touch as f32 / fr_n as f32 * 100.0, deep, out as f32 / (fr_n * n) as f32 * 100.0, (spread[1]/spread[0].max(1.0)).to_degrees(), ms / fr_n as f32);
         }
+        "screens" => { // смена экранов на ходу: машины целы, на своих экранах, не в одной куче
+            let d = std::fs::read(&a[2]).unwrap(); let mut an = Analyzer::new(48000.0); let mut r = Rng(5); let mut bad = 0;
+            let (l, m, q) = (Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }, Rect { x0: 1920.0, y0: 100.0, x1: 4480.0, y1: 1500.0 }, Rect { x0: 0.0, y0: 0.0, x1: 2560.0, y1: 1400.0 });
+            for n in 1..=6 { for plan in 0..5 { let mut w = World::new(vec![l, m], 64.0, true, n as u64 * 31 + plan as u64); w.set_count(n); w.plan = plan; let mut org = [0.0f32, 0.0]; let mut rects = vec![l, m];
+                for (fr, c) in d.chunks_exact(3200).skip(62 * 60).take(60 * 24).enumerate() {
+                    for c in c.chunks_exact(4) { an.push(f32::from_le_bytes(c.try_into().unwrap())); }
+                    if fr % 180 == 179 { let (o, v) = match (r.f() * 3.0) as usize { 0 => ([0.0, 0.0], vec![l, m]), 1 => ([0.0, 0.0], vec![l]), _ => ([1920.0, 100.0], vec![q]) };
+                        w.set_screen(v.clone(), [org[0] - o[0], org[1] - o[1]]); org = o; rects = v;
+                        for i in 0..n { for j in i+1..n { if (w.cars[i].x - w.cars[j].x).hypot(w.cars[i].y - w.cars[j].y) < 20.0 { bad += 1; } } } }
+                    w.step(1.0/60.0, &an.out, None); for c in &mut w.cars { c.skids.clear(); if !c.x.is_finite() || !rects.iter().any(|r| c.x >= r.x0 && c.x <= r.x1 && c.y >= r.y0 && c.y <= r.y1) { bad += 1; } }
+                } } }
+            println!("bad {bad}");
+        }
         "toggle" => { // включаем и выключаем слежение в разных местах; потом машина обязана ездить сама
             let d = std::fs::read(&a[2]).unwrap(); let (mut bad, mut runs) = (0, 0);
             for sc in [46.0f32, 64.0, 96.0, 135.0] { for two in [false, true] { for seed in 0..12u64 {

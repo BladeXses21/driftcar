@@ -110,13 +110,18 @@ impl Sim {
         if self.mode != Mode::Park { self.cruise(); }
     }
 
-    pub fn set_screen(&mut self, rects: Vec<Rect>) {
-        self.rects = rects; self.last_wheels = None;
-        if !self.on_screen(self.x, self.y * self.ky) {
+    /// true, если машина оказалась вне экранов и её переставили в середину.
+    pub fn set_screen(&mut self, rects: Vec<Rect>, shift: [f32; 2]) -> bool {
+        self.rects = rects; self.last_wheels = None; self.cur = None;
+        self.x += shift[0]; self.y += shift[1] / self.ky;
+        self.smoke.clear(); self.sparks.clear(); self.flames.clear(); self.skids.clear();
+        let lost = !self.on_screen(self.x, self.y * self.ky);
+        if lost {
             let r = self.rects[0];
             self.x = (r.x0 + r.x1) / 2.0; self.y = (r.y0 + r.y1) / 2.0 / self.ky;
         }
         if self.mode != Mode::Park { self.cruise(); }
+        lost
     }
 
     fn on_screen(&self, x: f32, sy: f32) -> bool { self.rects.iter().any(|r| x >= r.x0 && x <= r.x1 && sy >= r.y0 && sy <= r.y1) }

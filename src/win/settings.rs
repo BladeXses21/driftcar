@@ -37,6 +37,7 @@ pub struct Settings {
     pub plan: AtomicUsize, pub auto_update: AtomicBool,
     pub skins: Mutex<Vec<usize>>, pub skins_rev: AtomicU32, // номер растёт при каждой смене скинов
     pub repo: Mutex<String>,
+    pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
@@ -44,7 +45,7 @@ pub struct Settings {
 pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
-    skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()),
+    skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), screen: Mutex::new(String::new()),
     vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), heard: AtomicU32::new(SILENT),
 };
 
@@ -72,6 +73,7 @@ pub fn load() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
         if k == "skins" { set_skins(v.split(',').filter_map(skin_id).collect()); continue; }
+        if k == "screen" { *SET.screen.lock().unwrap() = v.chars().take(40).collect(); continue; }
         if k == "repo" { if let Some(r) = super::update::clean_repo(v) { *SET.repo.lock().unwrap() = r; } continue; }
         let Ok(n) = v.parse::<usize>() else { continue };
         match k {
@@ -101,6 +103,8 @@ pub fn save() {
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
+    let m = SET.screen.lock().unwrap().clone();
+    if !m.is_empty() { t += &format!("screen={m}\n"); }
     for (i, s) in SLIDERS.iter().enumerate() { t += &format!("{}={}\n", s.key, SET.vals[i].load(Relaxed)); }
     let _ = std::fs::write(p, t);
 }

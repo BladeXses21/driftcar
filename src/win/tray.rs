@@ -104,6 +104,13 @@ unsafe fn menu(h: HWND) {
     let plan = SET.plan.load(Relaxed);
     let ps: Vec<_> = PLANS.iter().enumerate().map(|(i, p)| (70 + i, i == plan, p.0)).collect();
     if cars > 1 { sub("Как катаются", &ps); }
+    let screens = super::monitor_names();
+    if screens.len() > 1 {
+        let on = SET.screen.lock().unwrap().clone();
+        let mut v = vec![(80, !screens.iter().any(|s| s.0 == on), "Все экраны")];
+        v.extend(screens.iter().enumerate().map(|(i, s)| (81 + i, s.0 == on, s.1.as_str())));
+        sub("Где катаются", &v);
+    }
     sep();
     item(m, 3, SET.paused.load(Relaxed), "Спрятать");
     item(m, 4, settings::autostart(), "Запускать вместе с Windows");
@@ -125,6 +132,7 @@ unsafe fn menu(h: HWND) {
         8 => panel::open(1),
         10 => { panel::open(2); super::update::check_now(); }
         61..=66 => settings::put(settings::CARS, id as u32 - 60),
+        80..=99 => *SET.screen.lock().unwrap() = if id == 80 { String::new() } else { screens.get(id - 81).map(|s| s.0.clone()).unwrap_or_default() },
         70..=79 => SET.plan.store((id - 70).min(PLANS.len() - 1), Relaxed),
         9 => { let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h)); SET.quit.store(true, Relaxed); }
         _ => return,

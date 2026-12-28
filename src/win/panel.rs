@@ -16,6 +16,7 @@ const ID_FOLLOW: usize = 201;
 const ID_RESET: usize = 202;
 const ID_POP: usize = 203;
 const ID_PLAN: usize = 204;
+const ID_SCREEN: usize = 209;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
 const ID_REPO: usize = 208;
@@ -27,7 +28,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -121,6 +122,8 @@ pub unsafe fn open(page: usize) {
     // выбор режима: стоит вровень с группой «Компания»
     add(stat, "Как катаются вместе", 0, 365, 286, 250, 22, 0, bold);
     ui.plan = add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, 365, 314, 290, 220, ID_PLAN, body);
+    add(stat, "Экраны", 0, 365, 361, 60, 20, 0, body);
+    ui.screen = add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, 425, 357, 230, 220, ID_SCREEN, body);
     for p in PLANS { SendMessageW(ui.plan, 0x143, WPARAM(0), LPARAM(HSTRING::from(p.0).as_ptr() as isize)); }
     add(btn, "Пробный выстрел", tab, 365, 420, 150, 30, ID_POP, body);
     add(btn, "Сбросить всё", tab, 527, 420, 128, 30, ID_RESET, body);
@@ -153,6 +156,18 @@ unsafe fn take_repo() {
     }
 }
 
+/// Список экранов: мониторы могли подключить или отключить.
+unsafe fn fill_screens() {
+    let h = UI.with(|u| u.try_borrow().map(|u| u.screen).unwrap_or_default());
+    if h.is_invalid() { return; }
+    let on = SET.screen.lock().unwrap().clone();
+    let list = super::monitor_names();
+    SendMessageW(h, 0x14B, WPARAM(0), LPARAM(0)); // очистить
+    SendMessageW(h, 0x143, WPARAM(0), LPARAM(w!("Все экраны").as_ptr() as isize));
+    for (_, n) in &list { SendMessageW(h, 0x143, WPARAM(0), LPARAM(HSTRING::from(n.as_str()).as_ptr() as isize)); }
+    SendMessageW(h, 0x14E, WPARAM(list.iter().position(|s| s.0 == on).map_or(0, |i| i + 1)), LPARAM(0));
+}
+
 /// Галочки могли поменять из меню трея.
 pub unsafe fn sync() {
     let Some((top, follow, auto, plan, bars)) = UI.with(|u| u.try_borrow().ok().map(|u| (u.top, u.follow, u.auto, u.plan, u.ids.iter().copied().zip(u.bars.iter().copied().zip(u.vals.iter().copied())).collect::<Vec<_>>()))) else { return };
@@ -160,6 +175,7 @@ pub unsafe fn sync() {
     SendMessageW(top, BM_SETCHECK, WPARAM(SET.on_top.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(follow, BM_SETCHECK, WPARAM(SET.follow.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(auto, BM_SETCHECK, WPARAM(SET.auto_update.load(Relaxed) as usize), LPARAM(0));
+    fill_screens();
     SendMessageW(plan, 0x14E, WPARAM(SET.plan.load(Relaxed)), LPARAM(0));
     for (i, (b, t)) in bars { let v = SET.vals[i].load(Relaxed); SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize)); text(t, &shown(i, v)); }
 }
@@ -198,6 +214,13 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
                 ID_AUTO => { SET.auto_update.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_CHECK => { take_repo(); super::update::check_now(); status(); }
+                ID_SCREEN if wp.0 >> 16 & 0xffff == 7 => fill_screens(), // раскрывают список
+                ID_SCREEN if wp.0 >> 16 & 0xffff == 1 => {
+                    let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
+                    let id = if k > 0 { super::monitor_names().get(k as usize - 1).map(|s| s.0.clone()).unwrap_or_default() } else { String::new() };
+                    *SET.screen.lock().unwrap() = id;
+                    settings::save();
+                }
                 ID_PLAN if wp.0 >> 16 & 0xffff == 1 => {
                     let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
                     if k >= 0 { SET.plan.store((k as usize).min(PLANS.len() - 1), Relaxed); settings::save(); }

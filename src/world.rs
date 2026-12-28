@@ -63,22 +63,27 @@ impl World {
         }
     }
 
+    /// Свободное место подальше от первых n машин.
+    fn free_spot(&mut self, n: usize) -> (f32, f32) {
+        let (rects, scale, ky) = (self.cars[0].rects.clone(), self.cars[0].scale, self.cars[0].ky);
+        let mut best = (-1.0, 0.0, 0.0);
+        for _ in 0..30 {
+            let r = rects[(self.rng.f() * rects.len() as f32) as usize % rects.len()];
+            let m = (scale * 1.4).min((r.x1 - r.x0) * 0.4).min((r.y1 - r.y0) * 0.4);
+            let (x, y) = (self.rng.r(r.x0 + m, r.x1 - m), self.rng.r(r.y0 + m, r.y1 - m) / ky);
+            let d = self.cars[..n].iter().map(|o| (o.x - x).hypot(o.y - y)).fold(f32::MAX, f32::min);
+            if d > best.0 { best = (d, x, y); }
+        }
+        (best.1, best.2)
+    }
+
     pub fn set_count(&mut self, n: usize) {
         let n = n.clamp(1, 8);
         while self.cars.len() < n {
             let k = self.cars.len();
             let a = &self.cars[0];
             let mut c = Sim::new(a.rects.clone(), a.scale, a.ky == 1.0, self.seed.wrapping_add(k as u64 * 7919));
-            // свободное место подальше от остальных
-            let r = c.rects[0];
-            let m = (c.scale * 1.4).min((r.x1 - r.x0) * 0.4).min((r.y1 - r.y0) * 0.4);
-            let mut best = (-1.0, c.x, c.y);
-            for _ in 0..24 {
-                let (x, y) = (self.rng.r(r.x0 + m, r.x1 - m), self.rng.r(r.y0 + m, r.y1 - m) / c.ky);
-                let d = self.cars.iter().map(|o| (o.x - x).hypot(o.y - y)).fold(f32::MAX, f32::min);
-                if d > best.0 { best = (d, x, y); }
-            }
-            (c.x, c.y) = (best.1, best.2);
+            (c.x, c.y) = self.free_spot(k);
             c.phi = self.rng.r(-3.1, 3.1);
             self.cars.push(c);
             self.fresh = true;
@@ -97,8 +102,14 @@ impl World {
         for c in self.cars.iter_mut().chain([&mut self.ghost]) { c.set_view(scale, top); }
         self.fresh = true;
     }
-    pub fn set_screen(&mut self, rects: Vec<Rect>) {
-        for c in self.cars.iter_mut().chain([&mut self.ghost]) { c.set_screen(rects.clone()); }
+    /// Сменились экраны. shift — на сколько сдвинулось начало координат, чтобы машины остались на месте.
+    pub fn set_screen(&mut self, rects: Vec<Rect>, shift: [f32; 2]) {
+        let mut lost = vec![];
+        for (i, c) in self.cars.iter_mut().chain([&mut self.ghost]).enumerate() {
+            if c.set_screen(rects.clone(), shift) { lost.push(i); }
+        }
+        // кто остался на выключенном экране, переезжает на свободное место
+        for i in lost { if i < self.cars.len() { let p = self.free_spot(i); (self.cars[i].x, self.cars[i].y) = p; } }
         self.fresh = true;
     }
     pub fn ghost_mode(&self) -> Mode { self.ghost.mode }

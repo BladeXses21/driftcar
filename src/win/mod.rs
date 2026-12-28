@@ -34,27 +34,68 @@ impl Canvas {
 }
 impl Drop for Canvas { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp); let _ = DeleteDC(self.dc); } } }
 
+/// Монитор, как его видит Windows.
+pub struct Mon { pub id: String, pub full: RECT, pub work: RECT, pub dpi: u32, pub main: bool }
+
 unsafe extern "system" fn mon(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
-    let v = &mut *(l.0 as *mut Vec<RECT>);
-    let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if GetMonitorInfoW(hm, &mut i).as_bool() {
-        // основной монитор первым
-        if i.dwFlags & 1 != 0 { v.insert(0, i.rcWork) } else { v.push(i.rcWork) }
+    let v = &mut *(l.0 as *mut Vec<Mon>);
+    let mut i = MONITORINFOEXW::default();
+    i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hm, &mut i as *mut _ as *mut MONITORINFO).as_bool() {
+        let n = i.szDevice.iter().position(|c| *c == 0).unwrap_or(32);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        v.push(Mon { id: String::from_utf16_lossy(&i.szDevice[..n]), full: i.monitorInfo.rcMonitor, work: i.monitorInfo.rcWork, dpi: dx, main: i.monitorInfo.dwFlags & 1 != 0 });
     }
     TRUE
 }
+/// Все мониторы, основной первым, остальные по номеру.
+pub unsafe fn monitors() -> Vec<Mon> {
+    let mut v: Vec<Mon> = vec![];
+    let _ = EnumDisplayMonitors(None, None, Some(mon), LPARAM(&mut v as *mut _ as isize));
+    // проверка без второго монитора: DRIFTCAR_TEST_MONITORS="0,0,1400,900;1400,60,1000,760"
+    if let Ok(t) = std::env::var("DRIFTCAR_TEST_MONITORS") {
+        v = t.split(';').enumerate().filter_map(|(k, p)| {
+            let n: Vec<i32> = p.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let &[x, y, w, h] = &n[..] else { return None };
+            let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            Some(Mon { id: format!("\\\\.\\DISPLAY{}", k + 1), full: r, work: r, dpi: 96, main: k == 0 })
+        }).collect();
+    }
+    v.sort_by(|a, b| b.main.cmp(&a.main).then(a.id.cmp(&b.id)));
+    v
+}
+/// Подписи для выбора: «Экран 2, 2560×1440, справа».
+pub unsafe fn monitor_names() -> Vec<(String, String)> {
+    let v = monitors();
+    let Some(m) = v.first().map(|m| m.full) else { return vec![] };
+    v.iter().enumerate().map(|(k, q)| {
+        let num: String = q.id.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+        let f = q.full;
+        let place = if q.main { "основной" } else if f.left >= m.right { "справа" } else if f.right <= m.left { "слева" } else if f.bottom <= m.top { "сверху" } else if f.top >= m.bottom { "снизу" } else { "рядом" };
+        (q.id.clone(), format!("Экран {}, {}×{}, {place}", if num.is_empty() { (k + 1).to_string() } else { num }, f.right - f.left, f.bottom - f.top))
+    }).collect()
+}
 
+/// Область, по которой ездят машины: все мониторы или один выбранный.
 #[derive(PartialEq, Clone)]
 struct Screen { x: i32, y: i32, w: i32, h: i32, dpi: u32, mons: Vec<RECT> }
 unsafe fn screen() -> Screen {
-    let mut mons: Vec<RECT> = vec![];
-    let _ = EnumDisplayMonitors(None, None, Some(mon), LPARAM(&mut mons as *mut _ as isize));
-    let m = |i| GetSystemMetrics(i);
-    let (x, y, w, h) = (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN).max(1), m(SM_CYVIRTUALSCREEN).max(1));
-    if mons.is_empty() { mons.push(RECT { left: x, top: y, right: x + w, bottom: y + h }); }
-    Screen { x, y, w, h, dpi: GetDpiForSystem(), mons }
+    let mut all = monitors();
+    let want = SET.screen.lock().unwrap().clone();
+    // выбранный экран отключили: пока ездим по всем, выбор помним
+    let one = !want.is_empty() && all.iter().any(|m| m.id == want);
+    if one { all.retain(|m| m.id == want); }
+    if all.is_empty() {
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN).max(1), GetSystemMetrics(SM_CYSCREEN).max(1));
+        return Screen { x: 0, y: 0, w, h, dpi: GetDpiForSystem(), mons: vec![RECT { left: 0, top: 0, right: w, bottom: h }] };
+    }
+    let (x, y) = (all.iter().map(|m| m.full.left).min().unwrap(), all.iter().map(|m| m.full.top).min().unwrap());
+    let (r, b) = (all.iter().map(|m| m.full.right).max().unwrap(), all.iter().map(|m| m.full.bottom).max().unwrap());
+    Screen { x, y, w: (r - x).max(1), h: (b - y).max(1), dpi: if one { all[0].dpi } else { GetDpiForSystem() }, mons: all.iter().map(|m| m.work).collect() }
 }
 impl Screen {
+    fn has(&self, x: i32, y: i32) -> bool { x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h }
     fn rects(&self) -> Vec<Rect> {
         self.mons.iter().map(|r| Rect { x0: (r.left - self.x) as f32, y0: (r.top - self.y) as f32, x1: (r.right - self.x) as f32, y1: (r.bottom - self.y) as f32 }).collect()
     }
@@ -64,7 +105,7 @@ impl Screen {
 unsafe fn class_of(h: HWND) -> String { let mut b = [0u16; 64]; let n = GetClassNameW(h, &mut b); String::from_utf16_lossy(&b[..n as usize]) }
 
 /// На переднем плане игра или видео на весь экран.
-unsafe fn fullscreen_app() -> bool {
+unsafe fn fullscreen_app(s: &Screen) -> bool {
     let f = GetForegroundWindow();
     if f.is_invalid() || f == GetDesktopWindow() || f == GetShellWindow() { return false; }
     if ["Progman", "WorkerW", "Shell_TrayWnd", "DriftCar", "DriftCarTray", "DriftCarPanel", "XamlExplorerHostIslandWindow"].contains(&class_of(f).as_str()) { return false; }
@@ -74,7 +115,8 @@ unsafe fn fullscreen_app() -> bool {
     let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if GetWindowRect(f, &mut r).is_err() || !GetMonitorInfoW(MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { return false; }
     let m = i.rcMonitor;
-    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    // на другом экране пусть будет что угодно, нам не мешает
+    s.has((m.left + m.right) / 2, (m.top + m.bottom) / 2) && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
 
 /// Win+D поднимает рабочий стол над обычными окнами. Проверяем, не накрыл ли он нас.
@@ -170,14 +212,16 @@ pub fn run() {
                 if s != scr {
                     if (s.w, s.h) != (scr.w, scr.h) {
                         let Some(c) = Canvas::new(s.w as usize, s.h as usize) else { std::thread::sleep(Duration::from_millis(500)); continue };
-                        cv = c; scene = Scene::new(cv.w, cv.h); look.0 = 0;
+                        cv = c; scene = Scene::new(cv.w, cv.h);
                     }
+                    let shift = [(scr.x - s.x) as f32, (scr.y - s.y) as f32];
                     scr = s;
-                    sim.set_screen(scr.rects());
+                    look.0 = 0; // нарисовать заново, даже если все стоят
+                    sim.set_screen(scr.rects(), shift);
                     scene.clear(cv.buf(), &mut dirty);
                     present(hwnd, &cv, &scr, &dirty);
                 }
-                let hide = SET.paused.load(Relaxed) || fullscreen_app();
+                let hide = SET.paused.load(Relaxed) || fullscreen_app(&scr);
                 if hide != hidden { hidden = hide; let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); last = Instant::now(); }
                 let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 if SET.on_top.load(Relaxed) { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
@@ -215,7 +259,8 @@ pub fn run() {
             sim.set_tune(settings::tune());
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }
             let mut cur = POINT::default();
-            let on = SET.follow.load(Relaxed) && GetCursorPos(&mut cur).is_ok();
+            // мышь ушла на экран, где машин нет: катаются сами
+            let on = SET.follow.load(Relaxed) && GetCursorPos(&mut cur).is_ok() && scr.has(cur.x, cur.y);
             let cursor = on.then_some([(cur.x - scr.x) as f32, (cur.y - scr.y) as f32]);
             sim.peek_cursor(cursor);
 
