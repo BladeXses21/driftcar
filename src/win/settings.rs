@@ -96,7 +96,6 @@ pub fn addons_dir() -> Option<PathBuf> { Some(path()?.with_file_name("skins")) }
 
 pub fn load() {
     let t = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let (mut old_skin, mut old_color) = (0, 0);
     for l in t.lines() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
@@ -110,7 +109,6 @@ pub fn load() {
         let Ok(n) = v.parse::<usize>() else { continue };
         match k {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
-            "color" => old_color = n.min(5),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
             "race" => SET.race.store(n != 0, Relaxed),
             "road_style" => SET.road.store(n.min(driftcar::race::ROADS.len() - 1), Relaxed),
@@ -119,7 +117,6 @@ pub fn load() {
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
             "route" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
             "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),
-            "skin" => old_skin = n,
             // настройки прошлых версий переводим в ползунки
             "size" => put(SIZE, [72, 100, 142][n.min(2)]),
             "mood" => put(AGGR, [60, 100, 150][n.min(2)]),
@@ -127,9 +124,8 @@ pub fn load() {
             _ => if let Some(i) = SLIDERS.iter().position(|s| s.key == k) { put(i, n.min(9999) as u32) },
         }
     }
-    if skins().is_empty() { // впервые: прежняя машина плюс две новые
-        let mine = if old_skin == 1 { skin_id("toon_teal").unwrap() + old_color } else { 0 };
-        set_skins([Some(mine), skin_id("niva_blue"), skin_id("bus_bread")].into_iter().flatten().collect());
+    if skins().is_empty() { // впервые, или выбранных машин в каталоге больше нет
+        set_skins(["corvette", "skyline_stripes", "supra_orange"].into_iter().filter_map(skin_id).collect());
     }
 }
 

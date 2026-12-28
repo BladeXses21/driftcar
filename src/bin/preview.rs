@@ -9,7 +9,8 @@ fn save(path: &str, w: usize, h: usize, buf: &[u32], bg: impl Fn(usize, usize) -
 }
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let bg = |x: usize, y: usize| [60 + (x / 24) as u32 % 120, 110 + (y / 12) as u32, 160];
+    let dark = std::env::var_os("DARK").is_some();
+    let bg = |x: usize, y: usize| if dark { [22 + (x / 90) as u32, 24 + (y / 90) as u32, 44 + (x / 120) as u32] } else { [60 + (x / 24) as u32 % 120, 110 + (y / 12) as u32, 160] };
     match a[1].as_str() {
         "sheet" => {
             let (n, m, sc) = (4, 3, 110.0f32);
@@ -42,7 +43,7 @@ fn main() {
         }
         "manual" => { // сценарий езды руками: газ, повороты, ручник, задний ход; числа и кадр
             let (w, h) = (1920usize, 1040usize); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], 64.0, true, 5); let n: usize = a[3].parse().unwrap(); wd.set_count(n);
-            let mut s = Scene::new(w, h); s.skins = vec![17, 0, 21, 9]; s.neon = vec![10, 6, 11, 4]; s.lamps = true; let mut buf = vec![0; w*h]; let mut dirty = vec![]; let mut cr = driftcar::audio::Cruise::new(); let mut path = vec![]; let mut near = 0;
+            let mut s = Scene::new(w, h); s.skins = vec![8, 0, 12, 6]; s.neon = vec![10, 6, 11, 4]; s.lamps = true; let mut buf = vec![0; w*h]; let mut dirty = vec![]; let mut cr = driftcar::audio::Cruise::new(); let mut path = vec![]; let mut near = 0;
             for fr in 0..60 * 22 { let t = fr as f32 / 60.0; let mut m = Hands::default();
                 match t as u32 { 0..=1 => m.gas = 1.0, 2..=4 => { m.gas = 1.0; m.steer = 1.0 } 5 => { m.steer = -1.0; m.gas = 1.0 } 6..=7 => { m.gas = 1.0; m.steer = -1.0; m.hand = t < 6.5 } 8..=9 => m.brake = 1.0, 10 => { m.brake = 1.0; m.steer = 1.0 } 11..=13 => { m.gas = 1.0; m.steer = 0.6 } 14..=15 => {} _ => { m.gas = 1.0; m.steer = (t * 1.3).sin() } }
                 wd.driver = (t < 20.0).then_some((0, m)); let f = cr.step(1.0/60.0); wd.step(1.0/60.0, &f, None); s.frame(&mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty);
@@ -56,7 +57,7 @@ fn main() {
             let seed = std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(5); let sc: f32 = std::env::var("SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(64.0);
             let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, seed); wd.set_count(n); wd.racing = true;
             let sp = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32); wd.set_tune(Tune { speed: sp("SPEED"), drift: sp("DRIFT"), weight: sp("WEIGHT"), ..Default::default() });
-            let mut s = Scene::new(w, h); s.top_view = top; s.skins = if top { vec![17, 0, 21, 9, 3, 6] } else { vec![0] }; let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let mut cr = driftcar::audio::Cruise::new();
+            let mut s = Scene::new(w, h); s.top_view = top; s.skins = if top { vec![8, 0, 12, 6, 10, 3] } else { vec![0] }; let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let mut cr = driftcar::audio::Cruise::new();
             let (mut off, mut drift, mut ms, mut worst, mut mis, mut jump, mut old, mut area, mut far) = (0, 0, 0.0f32, 0.0f32, 0, 0.0f32, [0.0f32; 2], 0i64, 0.0f32); let total = secs * 60;
             for fr in 0..total { let t = fr as f32 / 60.0;
                 wd.driver = (std::env::var_os("HANDS").is_some()).then_some((0, Hands { gas: 1.0, steer: (t * 1.1).sin(), ..Default::default() }));
@@ -78,7 +79,7 @@ fn main() {
         }
         "lights" => { // крупно: фары и весь неон на тёмном и светлом
             let (w, h) = (1920usize, 1040usize); let dark = |x: usize, _: usize| if x < 960 { [22, 24, 32] } else { [214, 220, 228] };
-            let mut s = Scene::new(w, h); s.skins = (0..12).map(|k| [17, 3, 21, 9, 6, 20][k % 6]).collect(); s.neon = (1..13).collect(); s.lamps = true; let mut buf = vec![0; w*h]; let mut d = vec![]; let f = Features { bass: 0.3, beats: 4, ..Default::default() };
+            let mut s = Scene::new(w, h); s.skins = (0..12).map(|k| [8, 3, 12, 6, 10, 11][k % 6]).collect(); s.neon = (1..13).collect(); s.lamps = true; let mut buf = vec![0; w*h]; let mut d = vec![]; let f = Features { bass: 0.3, beats: 4, ..Default::default() };
             let mut cars: Vec<Sim> = (0..12).map(|k| { let mut c = Sim::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], 80.0, true, 5); c.x = 130.0 + 480.0 * (k % 4) as f32; c.y = 170.0 + 340.0 * (k / 4) as f32; c.phi = 0.12; c }).collect();
             for _ in 0..60 { s.frame(&mut cars, &f, 1.0/60.0, &mut buf, &mut d); } save(&a[2], w, h, &buf, dark);
             let t = std::time::Instant::now(); for _ in 0..200 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); } let on = t.elapsed(); s.lamps = false; s.neon = vec![0; 12]; for _ in 0..60 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); }
