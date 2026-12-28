@@ -159,7 +159,7 @@ impl Fx {
                     let (mut a1, mut l1) = (al, li);
                     al += da; li += dl;
                     if a1 < 0.7 { continue; }
-                    if near { let cv = (0..cars.len()).map(|n| cover(n, px, y)).max().unwrap_or(0); if cv > 0 { let k = 1.0 - 0.62 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
+                    if near { let cv = (0..cars.len()).map(|n| cover(n, px, y)).max().unwrap_or(0); if cv > 0 { let k = 1.0 - 0.50 * cv as f32 / 255.0; a1 *= k; l1 *= k; } }
                     let dith = dr[(px & 63) as usize] + 0.5;
                     let a8 = (a1 + dith) as u32;
                     if !glow.is_empty() { // вспышки подсвечивают дым изнутри
