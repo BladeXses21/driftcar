@@ -1,4 +1,4 @@
-//! Цвета окна настроек: светлые и тёмные, как выбрано в Windows.
+//! Цвета окна настроек: светлые и тёмные, по выбору или как в Windows.
 use super::draw::{hex, Col};
 use windows::core::w;
 use windows::Win32::System::Registry::*;
@@ -41,4 +41,9 @@ fn light() -> bool {
     unsafe { let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)); }
     v != 0
 }
-pub fn now() -> &'static Theme { if light() { &LIGHT } else { &DARK } }
+/// Выбор темы по порядку: как в Windows, светлая, тёмная.
+pub const LOOKS: [&str; 3] = ["Авто", "Светлая", "Тёмная"];
+pub fn now() -> &'static Theme {
+    let light = match super::settings::SET.look.load(std::sync::atomic::Ordering::Relaxed) { 1 => true, 2 => false, _ => light() };
+    if light { &LIGHT } else { &DARK }
+}

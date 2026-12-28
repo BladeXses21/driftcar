@@ -42,6 +42,7 @@ pub struct Settings {
     pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
+    pub look: AtomicUsize,              // тема окна: 0 как в Windows, 1 светлая, 2 тёмная
     pub lamps: AtomicBool,              // фары
     pub drive: AtomicBool,              // человек за рулём (или просится)
     pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
@@ -51,7 +52,7 @@ pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -107,6 +108,7 @@ pub fn load() {
         match k {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
+            "look" => SET.look.store(n.min(2), Relaxed),
             "lamps" => SET.lamps.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
@@ -131,7 +133,7 @@ pub fn save() {
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
     let neon: Vec<_> = SET.neon.lock().unwrap().iter().map(|n| format!("{}:{}", skin(n.0).key, glow::key(n.1))).collect();
     if !neon.is_empty() { t += &format!("neon={}\n", neon.join(",")); }
-    t += &format!("lamps={}\n", SET.lamps.load(Relaxed) as u8);
+    t += &format!("look={}\nlamps={}\n", SET.look.load(Relaxed), SET.lamps.load(Relaxed) as u8);
     t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
