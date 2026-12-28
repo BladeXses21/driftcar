@@ -9,7 +9,10 @@ use std::collections::VecDeque;
 const STEP: f32 = 0.25;     // шаг осевой линии, в полудлинах машины
 const HALF: f32 = 1.55;     // половина ширины асфальта
 const SOFT: f32 = 0.43;     // докуда светят края дороги
-const LEAN: f32 = 1.22;     // сильнее дорога от направления «вправо» не отклоняется, поэтому сама себя не пересекает
+const LIMIT: f32 = 2.95;    // сильнее дорога от направления «вправо» не отворачивает: петель вокруг себя нет
+const APART: f32 = 4.05;    // ближе к самой себе дорога не подходит
+const SLEW: f32 = 0.055;    // как быстро нарастает кривизна, за шаг
+const BEHIND: f32 = 8.0;    // столько дороги видно позади ведущей, потом она растворяется
 const HEAT: usize = 12;     // ступеней накала линии в повороте («Чёрная лента»)
 const ARROW: f32 = 3.4;     // шаг стрелок («Только линии»)
 const BAR: f32 = 0.34;      // шаг планок («Эквалайзер»)
@@ -38,15 +41,20 @@ const INK: [f32; 3] = [11.0, 13.0, 17.0];
 #[derive(Clone, Copy)]
 struct Point { x: f32, y: f32, a: f32, k: f32 }
 
+/// Кусок трассы: дуга с кривизной k до поворота на угол, либо прямая (k = 0) заданной длины.
+#[derive(Clone, Copy)]
+struct Piece { k: f32, size: f32 }
+
 /// Где машина на дороге: номер ближайшей точки и отступ от осевой в полудлинах (плюс = справа).
 #[derive(Clone, Copy, Default)]
 struct Place { i: usize, off: f32 }
 
 pub struct Race {
     road: VecDeque<Point>, base: i64, // номер первой точки от старта
-    bend: f32, turn: f32, left: f32,  // кривизна сейчас, куда она идёт и сколько ещё держать дугу
-    places: Vec<Place>, lead: usize, slip: [f32; 2], lift: f32, view: f32, pulse: f32,
-    marks: VecDeque<(Skid, f32)>,
+    bend: f32, kind: usize, side: f32, // кривизна на конце, какой была последняя фигура и куда она поворачивала
+    pub crossed: usize, // сколько раз не нашлось места и дорога подошла к себе слишком близко
+    places: Vec<Place>, lead: usize, slip: [f32; 2], look: [f32; 2], pulse: f32, ahead: f32,
+    marks: VecDeque<(Skid, f32, i64)>, // след, возраст, у какой точки дороги оставлен
     pub style: usize, pub opacity: f32, pub mark_life: f32,
     scale: f32, ky: f32, time: f32, rng: Rng,
 }
@@ -55,21 +63,25 @@ impl Race {
     pub fn new(cars: &mut [Sim], area: Rect, seed: u64) -> Race {
         let (s, ky) = (cars[0].scale, cars[0].ky);
         let mut r = Race {
-            road: VecDeque::new(), base: 0, bend: 0.0, turn: 0.0, left: 9.0, places: vec![], lead: 0, slip: [0.0; 2], lift: 0.0, view: 0.0, pulse: 0.0,
+            road: VecDeque::new(), base: 0, bend: 0.0, kind: 4, side: 1.0, crossed: 0, places: vec![], lead: 0, slip: [0.0; 2], look: [1.0, 0.0], pulse: 0.0, ahead: 44.0,
             marks: VecDeque::new(), style: 0, opacity: 0.92, mark_life: 4.0, scale: s, ky, time: 0.0, rng: Rng(seed.wrapping_mul(2654435761) | 1),
         };
         let at = r.anchor(area);
         // позади старта прямая до самого края экрана
         let back = ((at[0] / s).max(16.0) / STEP) as usize + 12;
         for k in 0..=back { r.road.push_back(Point { x: at[0] - (back - k) as f32 * STEP * s, y: at[1], a: 0.0, k: 0.0 }); }
+        r.lay(&[Piece { k: 0.0, size: 9.0 }]);
+        while r.road.len() < back + 60 { r.grow(); }
         for k in 0..cars.len() { r.places.push(Place { i: back, off: 0.0 }); r.put(&mut cars[k], k, back); }
         r
     }
     /// Подходит ли дорога к нынешнему размеру машин и наклону камеры.
     pub fn fits(&self, c: &Sim) -> bool { self.scale == c.scale && self.ky == c.ky }
 
-    /// Где на экране держится ведущая машина (в координатах земли).
-    fn anchor(&self, a: Rect) -> [f32; 2] { [a.x0 + (a.x1 - a.x0) * 0.36, ((a.y0 + a.y1) * 0.5 - (a.y1 - a.y0) * 0.17 * self.lift) / self.ky] }
+    /// Где на экране держится ведущая машина (в координатах земли): чуть позади середины, чтобы впереди было больше дороги.
+    fn anchor(&self, a: Rect) -> [f32; 2] {
+        [a.x0 + (a.x1 - a.x0) * (0.5 - 0.15 * self.look[0]), ((a.y0 + a.y1) * 0.5 - (a.y1 - a.y0) * 0.19 * self.look[1]) / self.ky]
+    }
 
     /// Место машины k в гонке: на сколько полудлин впереди ведущей и в какой полосе.
     fn slot(&self, k: usize, spacing: f32) -> (f32, f32) {
@@ -89,21 +101,82 @@ impl Race {
         self.places[k] = Place { i, off: lane };
     }
 
-    fn grow(&mut self) {
-        let p = *self.road.back().unwrap();
-        if self.left <= 0.0 { // новая дуга: чаще в другую сторону, иногда прямая
-            let r = self.rng.r(4.3, 8.5);
-            let side = if p.a.abs() > 0.45 { -p.a.signum() } else if self.rng.f() < 0.75 { if self.turn > 0.0 { -1.0 } else { 1.0 } } else if self.rng.f() < 0.5 { -1.0 } else { 1.0 };
-            self.turn = if p.a.abs() < 0.35 && self.rng.f() < 0.12 { 0.0 } else { side / r };
-            self.left = self.rng.r(8.0, 17.0);
+    /// Точки фигуры, если пристроить её к концу дороги.
+    fn draft(&self, fig: &[Piece]) -> Vec<Point> {
+        let (mut p, mut v) = (*self.road.back().unwrap(), vec![]);
+        for q in fig {
+            let (mut done, mut n) = (0.0f32, 0);
+            loop {
+                // из дуги выходим заранее: кривизна спадает не сразу
+                let tail = if q.k == 0.0 { 0.0 } else { p.k * p.k / SLEW * STEP * 0.5 };
+                if n > 400 || (if q.k == 0.0 { done >= q.size } else { done + tail >= q.size }) { break; }
+                let k = p.k + (q.k - p.k).clamp(-SLEW, SLEW);
+                let a = p.a + k * STEP;
+                let m = (p.a + a) * 0.5;
+                p = Point { x: p.x + m.cos() * STEP * self.scale, y: p.y + m.sin() * STEP * self.scale, a, k };
+                v.push(p); n += 1;
+                done += if q.k == 0.0 { STEP } else { (k * STEP * q.k.signum()).max(0.0) };
+            }
         }
-        // дуга упёрлась в предел наклона: заранее перекладываем
-        if (p.a + self.bend * 2.4) * self.turn.signum() > LEAN && self.turn != 0.0 { self.turn = -self.turn; self.left = self.rng.r(8.0, 14.0); }
-        self.bend += (self.turn - self.bend) * 0.11;
-        self.left -= STEP;
-        let a = p.a + self.bend * STEP;
-        let m = (p.a + a) * 0.5;
-        self.road.push_back(Point { x: p.x + m.cos() * STEP * self.scale, y: p.y + m.sin() * STEP * self.scale, a, k: self.bend });
+        v
+    }
+    fn lay(&mut self, fig: &[Piece]) { let v = self.draft(fig); self.bend = v.last().map_or(self.bend, |p| p.k); self.road.extend(v); }
+
+    /// Как близко новый кусок подходит к старой дороге и к самому себе, в полудлинах. Соседей вдоль дороги не считаем.
+    fn room(&self, v: &[Point]) -> f32 {
+        let (n, skip) = (self.road.len(), (6.5 / STEP) as usize);
+        let from = n.saturating_sub((90.0 / STEP) as usize);
+        let mut best = f32::MAX;
+        for (i, p) in v.iter().enumerate().step_by(2) {
+            let last = (n + i).saturating_sub(skip);
+            for j in (from..last).step_by(2) {
+                let q = if j < n { self.road[j] } else { v[j - n] };
+                best = best.min((p.x - q.x).powi(2) + (p.y - q.y).powi(2));
+            }
+        }
+        best.sqrt() / self.scale
+    }
+
+    /// Следующая фигура трассы: шпилька, серпантин, прямой угол, шикана, улитка, быстрая дуга или прямая.
+    fn grow(&mut self) {
+        let a = self.road.back().unwrap().a;
+        let (mut best, mut pick) = (f32::MIN, None);
+        for t in 0..40 {
+            let g = self.rng.f();
+            let kind = if g < 0.24 { 0 } else if g < 0.40 { 1 } else if g < 0.60 { 2 } else if g < 0.72 { 3 } else if g < 0.80 { 4 } else if g < 0.91 { 5 } else { 6 };
+            if kind == self.kind && t < 25 { continue; } // две одинаковые подряд скучно
+            // чаще поворачиваем обратно, особенно если дорога ушла далеко от направления вправо
+            let back = if a.abs() > 0.5 { 0.85 } else { 0.5 };
+            let home = if a > 0.0 { -1.0 } else { 1.0 };
+            let side = if a.abs() < 0.2 { if self.rng.f() < 0.7 { -self.side } else { self.side } } else if self.rng.f() < back { home } else { -home };
+            let r = &mut self.rng;
+            let run = |r: &mut Rng, a: f32, b: f32| Piece { k: 0.0, size: r.r(a, b) };
+            let arc = |r: &mut Rng, side: f32, r0: f32, r1: f32, a0: f32, a1: f32| Piece { k: side / r.r(r0, r1), size: r.r(a0, a1) };
+            let fig: Vec<Piece> = match kind {
+                0 => vec![run(r, 1.0, 5.0), arc(r, side, 2.65, 3.3, 2.5, 3.5)],
+                1 => vec![run(r, 1.0, 3.0), arc(r, side, 2.65, 3.0, 2.6, 3.2), run(r, 3.0, 7.0), arc(r, -side, 2.65, 3.0, 2.6, 3.2)],
+                2 => vec![run(r, 1.0, 6.0), arc(r, side, 2.8, 3.8, 1.2, 1.9)],
+                3 => { let q = r.r(0.7, 1.0); let k = r.r(2.7, 3.4); vec![Piece { k: side / k, size: q }, Piece { k: -side / k, size: q * 1.9 }, Piece { k: side / k, size: q }] }
+                4 => vec![run(r, 7.0, 13.0)],
+                5 => vec![arc(r, side, 8.0, 10.0, 0.5, 0.8), arc(r, side, 4.6, 5.4, 0.6, 0.9), arc(r, side, 2.7, 3.0, 1.0, 1.7)],
+                _ => vec![arc(r, side, 5.5, 8.0, 1.2, 2.2)],
+            };
+            let v = self.draft(&fig);
+            // за фигурой должно остаться место, чтобы ехать дальше
+            let mut far = v.clone();
+            let e = *v.last().unwrap();
+            for q in 1..=(9.0 / STEP) as usize { let d = q as f32 * STEP * self.scale; far.push(Point { x: e.x + e.a.cos() * d, y: e.y + e.a.sin() * d, ..e }); }
+            let over = far.iter().map(|p| p.a.abs() - LIMIT).fold(0.0, f32::max);
+            let room = self.room(&far);
+            let score = (room - APART).min(0.0) - over * 6.0;
+            if score > best { best = score; pick = Some((v, kind, side)); }
+            if score >= 0.0 { break; }
+        }
+        if let Some((v, kind, side)) = pick {
+            if self.room(&v) < APART - 0.1 { self.crossed += 1; }
+            self.kind = kind; self.side = side; self.bend = v.last().unwrap().k;
+            self.road.extend(v);
+        }
     }
 
     fn locate(&self, c: &Sim, from: usize) -> (Place, f32) {
@@ -191,33 +264,37 @@ impl Race {
             } else if k != lead && (d > HALF * 3.0 || behind.abs() > 26.0) { let i = self.places[lead].i; self.put(&mut cars[k], k, i); }
         }
 
-        for c in cars.iter_mut() {
-            let v = std::mem::take(&mut c.skids);
-            if self.mark_life > 0.3 { self.marks.extend(v.into_iter().map(|m| (m, 0.0))); }
+        for (c, p) in cars.iter_mut().zip(&self.places) {
+            let (v, at) = (std::mem::take(&mut c.skids), self.base + p.i as i64);
+            if self.mark_life > 0.3 { self.marks.extend(v.into_iter().map(|m| (m, 0.0, at))); }
         }
         for m in &mut self.marks { m.1 += dt; }
-        while self.marks.front().is_some_and(|m| m.1 > self.mark_life || m.0.a[0].max(m.0.b[0]) < -s) { self.marks.pop_front(); }
+        while self.marks.front().is_some_and(|m| m.1 > self.mark_life) { self.marks.pop_front(); }
 
         // --- камера ---
-        let q = self.road[(self.places[lead].i + 30).min(self.road.len() - 1)];
-        self.lift += (-q.a.sin() - self.lift) * (1.0 - (-dt / 1.1).exp()); // дорога уходит вверх: опускаем машину, чтобы видеть дальше
+        // смотрим туда, куда дорога уйдёт в ближайшее время; камера подъезжает медленно, чтобы машина почти стояла
+        let mut to = [0.0f32; 2];
+        for d in [7.0f32, 12.0, 17.0, 22.0] {
+            let q = self.road[(self.places[lead].i + (d / STEP) as usize).min(self.road.len() - 1)];
+            to[0] += (q.x - cars[lead].x) / s / 58.0; to[1] += (q.y - cars[lead].y) / s / 58.0;
+        }
+        let l = to[0].hypot(to[1]).max(1.0);
+        let soft = 1.0 - (-dt / 1.3).exp();
+        for q in 0..2 { self.look[q] += (to[q] / l - self.look[q]) * soft; }
         let ease = (-dt / 0.30).exp();
         self.slip = [self.slip[0] * ease, self.slip[1] * ease];
-        // anchor поднимает машину при lift < 0, поэтому знак обратный
-        let mut at = self.anchor(area);
-        at[1] = (area.y0 + area.y1) / self.ky - at[1];
+        let at = self.anchor(area);
         let d = [at[0] + self.slip[0] - cars[lead].x, at[1] + self.slip[1] - cars[lead].y];
-        self.view = at[0];
         for c in cars.iter_mut() { c.shift(d); }
         for p in &mut self.road { p.x += d[0]; p.y += d[1]; }
         let sy = d[1] * self.ky;
-        for (m, _) in &mut self.marks { m.a[0] += d[0]; m.b[0] += d[0]; m.a[1] += sy; m.b[1] += sy; }
+        for (m, ..) in &mut self.marks { m.a[0] += d[0]; m.b[0] += d[0]; m.a[1] += sy; m.b[1] += sy; }
 
         // --- дорога впереди и позади ---
         let me = self.places[lead];
-        while self.road.back().unwrap().x < w + s * 4.0 || self.road.len() < me.i + 130 { self.grow(); }
-        let mut cut = 0;
-        while self.road[cut + 1].x < -s * 4.0 && cut + 110 < me.i { cut += 1; }
+        self.ahead = (w / s * 1.5).max(44.0);
+        while self.road.len() < me.i + ((self.ahead + 4.0) / STEP) as usize { self.grow(); }
+        let cut = me.i.saturating_sub((45.0 / STEP) as usize);
         if cut > 0 { self.road.drain(..cut); self.base += cut as i64; for p in &mut self.places { p.i = p.i.saturating_sub(cut); } }
     }
 
@@ -226,26 +303,35 @@ impl Race {
     /// Отступ машины от осевой в долях половины дороги.
     pub fn offset(&self, k: usize) -> f32 { self.places[k].off / HALF }
 
-    /// Позади машины дорога растворяется: 0 у левого края, 1 рядом с ведущей.
-    fn fade(&self) -> (f32, f32) { let s = self.scale; (self.view - 7.8 * s, 1.0 / (6.3 * s)) }
+    /// Видимость дороги у точки с номером i (дробным): позади ведущей растворяется, далеко впереди проявляется.
+    fn seen(&self, i: f32) -> f32 {
+        let d = (i - self.places[self.lead].i as f32) * STEP;
+        let u = ((d + BEHIND) / 6.3).min((self.ahead - d) / 6.0).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+    /// Номера точек, которые вообще видно.
+    fn span(&self) -> std::ops::Range<usize> {
+        let me = self.places[self.lead].i;
+        me.saturating_sub((BEHIND / STEP) as usize)..(me + (self.ahead / STEP) as usize).min(self.road.len() - 1)
+    }
 
     /// Прямоугольники, которые дорога и следы займут на экране.
     pub fn bounds(&self, w: f32, h: f32, mut mark: impl FnMut(f32, f32, f32, f32)) {
         let r = (HALF + SOFT) * self.scale + 2.0;
-        let gone = self.fade().0;
-        let v: Vec<&Point> = self.road.iter().filter(|p| p.x > (-r).max(gone - r) && p.x < w + r * 2.0).collect();
-        for c in v.windows(2) {
+        for i in self.span() {
+            let c = [self.road[i]];
+            if c[0].x < -r * 2.0 || c[0].x > w + r * 2.0 { continue; }
             // четырёхугольник поперёк дороги: отмечаем кусками, чтобы не задевать лишнего
             let n = [-c[0].a.sin() * r, c[0].a.cos() * r];
             let m = (STEP * self.scale) + 2.0;
             for u in [-1.0f32, -0.6, -0.2, 0.2, 0.6] {
                 let (a, b) = ([c[0].x + n[0] * u, c[0].y + n[1] * u], [c[0].x + n[0] * (u + 0.4), c[0].y + n[1] * (u + 0.4)]);
                 let (y0, y1) = ((a[1].min(b[1]) - m) * self.ky, (a[1].max(b[1]) + m) * self.ky);
-                let (x0, x1) = ((a[0].min(b[0]) - m).max(gone), a[0].max(b[0]) + m);
+                let (x0, x1) = (a[0].min(b[0]) - m, a[0].max(b[0]) + m);
                 if x1 > x0 && y1 > 0.0 && y0 < h { mark(x0, y0, x1, y1); }
             }
         }
-        for (m, _) in &self.marks { if m.a[0].max(m.b[0]) > gone { mark(m.a[0].min(m.b[0]) - m.w - 1.0, m.a[1].min(m.b[1]) - m.w - 1.0, m.a[0].max(m.b[0]) + m.w + 1.0, m.a[1].max(m.b[1]) + m.w + 1.0); } }
+        for (m, _, at) in &self.marks { if self.seen((at - self.base) as f32) > 0.0 { mark(m.a[0].min(m.b[0]) - m.w - 1.0, m.a[1].min(m.b[1]) - m.w - 1.0, m.a[0].max(m.b[0]) + m.w + 1.0, m.a[1].max(m.b[1]) + m.w + 1.0); } }
     }
 
     /// Дорога и следы на ней. Место под ними уже очищено.
@@ -286,12 +372,10 @@ impl Race {
         let rim = stack(&[(INK, 0.69)], self.opacity);
         let mut bar = (f32::MIN, 0.0f32, [0.0f32; 3], 0u32); // последняя планка: номер, длина, цвет
         let r = half + soft + 1.0;
-        let (x0, per) = self.fade();
-        let fade: Vec<u32> = (0..w).map(|x| { let u = ((x as f32 - x0) * per).clamp(0.0, 1.0); (u * u * (3.0 - 2.0 * u) * 256.0) as u32 }).collect();
         let clip = b.clip(IRect { x0: 0, y0: i32::MIN / 2, x1: w as i32, y1: i32::MAX / 2 });
-        for i in 0..self.road.len() - 1 {
+        for i in self.span() {
             let (p, q) = (self.road[i], self.road[i + 1]);
-            if p.x.max(q.x) < (-r - 1.0).max(x0 - r) || p.x.min(q.x) > w as f32 + r { continue; }
+            if p.x.max(q.x) < -r - 1.0 || p.x.min(q.x) > w as f32 + r { continue; }
             let end = |p: Point, r: f32| [p.x - p.a.sin() * r, (p.y + p.a.cos() * r) * self.ky];
             let v = [end(p, -r), end(q, -r), end(q, r), end(p, r)];
             let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |m, c| (m.0.min(c[1]), m.1.max(c[1])));
@@ -300,6 +384,8 @@ impl Race {
             let m = wrap(q.a - p.a) * 0.5 + p.a;
             let (nx, ny) = (-m.sin(), m.cos());
             let (tx, ty) = (m.cos(), m.sin());
+            let (f0, f1) = (self.seen(i as f32) * 256.0, self.seen(i as f32 + 1.0) * 256.0);
+            let whole = f0 >= 256.0 && f1 >= 256.0;
             // путь от старта; остаток от деления, чтобы точности хватало и через сутки езды
             let along = ((self.base + i as i64) as f64 * STEP as f64).rem_euclid(BAR as f64 * 5400.0) as f32;
             let heat = (((p.k.abs() - 0.10) / 0.12).clamp(0.0, 1.0) * HEAT as f32) as usize;
@@ -325,7 +411,7 @@ impl Race {
                 if xa >= xb { continue; }
                 let mut d = (xa as f32 + 0.5 - p.x) * nx + (fy / self.ky - p.y) * ny;
                 let mut e = (xa as f32 + 0.5 - p.x) * tx + (fy / self.ky - p.y) * ty;
-                for (t, f) in b.row(y, xa, xb).iter_mut().zip(&fade[xa as usize..xb as usize]) {
+                for t in b.row(y, xa, xb).iter_mut() {
                     // вдоль дороги: на внешней стороне дуги то же расстояние длиннее
                     let bow = (1.0 - p.k * d / s).max(0.2);
                     let c = if self.style == BARS {
@@ -354,14 +440,16 @@ impl Race {
                         let end = (0.25 * s + 0.5 - v).clamp(0.0, 1.0);
                         stack(&[(INK, 0.53 * (0.09 * s + 0.5 - t).clamp(0.0, 1.0) * end), (WHITE, ((0.042 * s).max(1.0) + 0.5 - t).clamp(0.0, 1.0) * end)], self.opacity)
                     } else { (if d < 0.0 { left } else { right })[((d.abs() * 4.0) as usize).min(n - 1)] };
-                    *t = if *f == 256 { c } else { ((c & 0xff00ff) * f >> 8 & 0xff00ff) | ((c >> 8 & 0xff00ff) * f & 0xff00ff00) };
+                    *t = if whole { c } else { let f = (f0 + (f1 - f0) * (e / s / bow / STEP).clamp(0.0, 1.0)) as u32; ((c & 0xff00ff) * f >> 8 & 0xff00ff) | ((c >> 8 & 0xff00ff) * f & 0xff00ff00) };
                     d += nx; e += tx;
                 }
             }
         }
         // на чёрной дороге резина светлее неё, на прозрачной темнее
         let rubber = if self.style == LINES || self.style == BARS { [14, 14, 18] } else { [72, 74, 82] };
-        for (m, age) in &self.marks {
+        for (m, age, at) in &self.marks {
+            let seen = self.seen((at - self.base) as f32);
+            if seen == 0.0 { continue; }
             let (dx, dy) = (m.b[0] - m.a[0], m.b[1] - m.a[1]);
             let l2 = dx * dx + dy * dy;
             if l2 < 1e-4 { continue; }
@@ -372,7 +460,7 @@ impl Race {
                 let (px, py) = (x as f32 + 0.5 - m.a[0], y as f32 + 0.5 - m.a[1]);
                 let u = (px * dx + py * dy) / l2;
                 if !(0.0..1.0).contains(&u) { continue; } // без закруглений, чтобы стыки не темнели
-                let c = (m.w + 0.5 - ((px * dy - py * dx) / l).abs()).clamp(0.0, 1.0) * k * fade[x as usize] as f32 / 256.0;
+                let c = (m.w + 0.5 - ((px * dy - py * dx) / l).abs()).clamp(0.0, 1.0) * k * seen;
                 if c >= 1.0 { over(b.px(x, y), premul(rubber, c as u32)); }
             }}
         }
