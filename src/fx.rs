@@ -10,6 +10,7 @@ pub struct Fx {
     tex: Vec<Vec<f32>>,      // клочки дыма
     noise: Vec<f32>, // 128x128, бесшовный
     dith: Vec<f32>,
+    s1: Vec<f32>, s2: Vec<f32>, // сглаженная плотность
     d: Vec<f32>, img: Vec<[f32; 2]>, // плотность; (непрозрачность, яркость)
     q: f32, x0: i32, y0: i32, w: usize, h: usize,
 }
@@ -52,14 +53,14 @@ impl Fx {
         let mut noise = vec![0.0; 128 * 128];
         for y in 0..128 { for x in 0..128 { noise[y * 128 + x] = fbm(x as f32 / 8.0, y as f32 / 8.0, 16, 7); } }
         let dith = (0..4096).map(|i| hash(i & 63, i >> 6, 5) - 0.5).collect();
-        Fx { tex, noise, dith, d: vec![], img: vec![], q: 4.0, x0: 0, y0: 0, w: 0, h: 0 }
+        Fx { tex, noise, dith, s1: vec![], s2: vec![], d: vec![], img: vec![], q: 4.0, x0: 0, y0: 0, w: 0, h: 0 }
     }
 
     /// Собрать плотность. Возвращает область экрана, которую займёт дым.
     pub fn prepare(&mut self, cars: &[Sim], sw: usize, sh: usize, mut mark: impl FnMut(f32, f32, f32, f32)) -> IRect {
         let mut b = IRect::EMPTY;
         self.w = 0;
-        let q = (cars[0].scale / 15.0).max(3.0); self.q = q;
+        let q = (cars[0].scale / 11.5).max(3.6); self.q = q;
         for sim in cars { for p in &sim.smoke {
             let (x, y, r) = (p.x, p.y * sim.ky - p.z * sim.kz, p.radius());
             let r = r + q * 2.6;
@@ -98,16 +99,26 @@ impl Fx {
                 }
             }
         }}
+        // мягкая копия плотности: по ней считаем свет, чтобы густая куча была объёмной, а не зернистой
+        let soft = |a: &[f32], o: &mut Vec<f32>| {
+            o.clear(); o.resize(w * h, 0.0);
+            for y in 1..h - 1 { let r = y * w; for x in 1..w - 1 { let i = r + x;
+                o[i] = a[i] * 0.25 + (a[i - 1] + a[i + 1] + a[i - w] + a[i + w]) * 0.125 + (a[i - w - 1] + a[i - w + 1] + a[i + w - 1] + a[i + w + 1]) * 0.0625; } }
+        };
+        soft(&self.d, &mut self.s1);
+        soft(&self.s1, &mut self.s2);
         self.img.clear(); self.img.resize(w * h, [0.0; 2]);
         for y in 1..h - 1 { for x in 1..w - 1 {
             let i = y * w + x;
-            let c = self.d[i];
-            // лёгкое сглаживание по соседям
-            let m = c * 0.4 + (self.d[i - 1] + self.d[i + 1] + self.d[i - w] + self.d[i + w]) * 0.15;
+            let m = self.d[i] * 0.35 + self.s1[i] * 0.65;
             if m < 0.004 { continue; }
-            let toward = self.d[i.saturating_sub(2 * w + 2)] + self.d[i - w - 1]; // столько дыма между нами и светом
-            let lum = 0.95 + (0.26 * (c - toward * 0.5)).clamp(-0.20, 0.05) - 0.10 * (1.0 - (-toward * 0.35).exp());
-            self.img[i] = [0.86 * (1.0 - (-m * 1.05).exp()), lum];
+            let c = self.s2[i];
+            let up = |k: usize| if x >= k && y >= k { self.s2[i - k * w - k] } else { 0.0 }; // столько дыма между нами и светом
+            let (near, wide) = (up(2), up(5));
+            // склон к свету светлее, от света темнее; в густом дыму важна форма, а не сама плотность
+            let form = ((c - near) * 1.5 + (c - wide) * 0.7) / (0.8 + c);
+            let lum = 0.94 + (form * 0.20).clamp(-0.17, 0.05) - 0.07 * (1.0 - (-wide * 0.35).exp());
+            self.img[i] = [0.88 * (1.0 - (-m * 1.0).exp()), lum];
         }}
         b
     }
@@ -152,7 +163,7 @@ impl Fx {
                     let dith = dr[(px & 63) as usize] + 0.5;
                     let a8 = (a1 + dith) as u32;
                     if !glow.is_empty() { // вспышки подсвечивают дым изнутри
-                        let g = glow.iter().map(|[ex, ey, p]| p / (1.0 + ((px as f32 - ex).powi(2) + (y as f32 - ey).powi(2)) / (q * q * 190.0))).sum::<f32>().min(1.3);
+                        let g = glow.iter().map(|[ex, ey, p]| p / (1.0 + ((px as f32 - ex).powi(2) + (y as f32 - ey).powi(2)) / (q * q * 112.0))).sum::<f32>().min(1.3);
                         let c8 = |v: f32| ((v + dith).max(0.0) as u32).min(a8);
                         over(d, a8 << 24 | c8(l1 * 0.985 + a1 * g * 0.30) << 16 | c8(l1 * 0.99 * (1.0 - 0.25 * g)) << 8 | c8(l1 * (1.0 - 0.62 * g)));
                     } else {

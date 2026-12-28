@@ -66,6 +66,17 @@ fn main() {
             let t = std::time::Instant::now(); for _ in 0..200 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); } let on = t.elapsed(); s.lamps = false; s.neon = vec![0; 12]; for _ in 0..60 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); }
             let t = std::time::Instant::now(); for _ in 0..200 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); } println!("6 машин: со светом {:.1} мс/кадр, без {:.1}", on.as_secs_f32() * 5.0, t.elapsed().as_secs_f32() * 5.0);
         }
+        "plume" => { // дым крупно: прямая, занос, выход из заноса. plume out кадр...
+            let (w, h) = (2400usize, 1500usize); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], 90.0, true, 5);
+            (wd.cars[0].x, wd.cars[0].y, wd.cars[0].phi) = (330.0, 420.0, 0.0);
+            let mut s = Scene::new(w, h); s.skins = vec![std::env::var("SKINS").ok().and_then(|v| v.parse().ok()).unwrap_or(8)]; let mut buf = vec![0; w*h]; let mut dirty = vec![]; let f = Features { intensity: 0.8, ..Default::default() }; let mut ms = 0.0;
+            for fr in 0..60 * 9 { let t = fr as f32 / 60.0;
+                let m = if t < 1.0 { Hands { gas: 1.0, ..Default::default() } } else if t < 5.0 { Hands { gas: 1.0, steer: 1.0, hand: t < 1.35, ..Default::default() } } else { Hands { gas: 1.0, steer: if t < 5.25 { -0.5 } else { 0.0 }, ..Default::default() } };
+                wd.driver = Some((0, m)); wd.step(1.0/60.0, &f, None); wd.cars[0].letgo = true; let t0 = std::time::Instant::now(); s.frame(&mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty); wd.cars[0].letgo = false; ms += t0.elapsed().as_secs_f32() * 1000.0;
+                if fr % 60 == 30 { println!("{t:.1} c: клубов {}, v {:.1}, занос {:.0}°", wd.cars[0].smoke.len(), wd.cars[0].v / 90.0, wd.cars[0].beta.to_degrees()); }
+                if a[3..].iter().any(|x| (x.parse::<f32>().unwrap() * 60.0) as usize == fr) { save(&format!("{}_{fr:05}.ppm", a[2]), w, h, &buf, bg); } }
+            println!("{:.1} мс на кадр", ms / 540.0);
+        }
         "mic" => { // комната: шум, потом та же музыка тихо из колонок, потом хлопки
             let d = std::fs::read(&a[2]).unwrap(); let m: Vec<f32> = d.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
             let vol: f32 = a[3].parse().unwrap(); let noise: f32 = a[4].parse().unwrap();
