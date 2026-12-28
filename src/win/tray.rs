@@ -115,7 +115,7 @@ unsafe fn menu(h: HWND) {
     item(m, 13, SET.race.load(Relaxed), "Дрифт-гонка");
     let road = SET.road.load(Relaxed);
     let v: Vec<_> = ROADS.iter().enumerate().map(|(i, s)| (130 + i, i == road, *s)).collect();
-    if SET.race.load(Relaxed) { sub("Дорога в гонке", &v); }
+    if SET.race.load(Relaxed) { sub("Дорога в гонке", &v); item(m, 14, SET.score.load(Relaxed), "Очки в гонке"); }
     let src = SET.source.load(Relaxed);
     let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
     sub("Под что катаются", &v);
@@ -154,6 +154,7 @@ unsafe fn menu(h: HWND) {
         11 => { SET.lamps.fetch_xor(true, Relaxed); }
         12 => { SET.drive.fetch_xor(true, Relaxed); }
         13 => { SET.race.fetch_xor(true, Relaxed); }
+        14 => { SET.score.fetch_xor(true, Relaxed); }
         6 => panel::open(0),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),
         110..=125 => settings::set_route(id - 110),

@@ -24,6 +24,7 @@ const ID_DRIVE: usize = 212;
 const ID_RACE: usize = 213;
 const ID_RACE_ME: usize = 214;
 const ID_ROAD: usize = 215;
+const ID_SCORE: usize = 216;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
 const ID_REPO: usize = 208;
@@ -35,7 +36,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, lamps: HWND, race: HWND, road: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, lamps: HWND, race: HWND, road: HWND, score: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -168,10 +169,11 @@ pub unsafe fn open(page: usize) {
     add(stat, "Дорога", 0, 365, 195, 60, 20, 0, body);
     ui.road = combo(ID_ROAD, 425, 191, 230);
     for p in ROADS { SendMessageW(ui.road, 0x143, WPARAM(0), LPARAM(HSTRING::from(p).as_ptr() as isize)); }
-    add(stat, "Клавиши", 0, 20, 238, 200, 22, 0, bold);
-    add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 264, 640, 20, 0, body);
-    add(stat, "Tab: пересесть в другую машину      Esc: отпустить руль      Ctrl+Alt+D: снова за руль", 0, 20, 286, 640, 20, 0, body);
-    add(stat, "Число машин во вкладке «Режимы», скорость и угол заноса в «Настройках».", 0, 20, 324, 650, 20, 0, body);
+    ui.score = add(btn, "Показывать очки, множитель и угол заноса", tab | BS_AUTOCHECKBOX as u32, 20, 232, 420, 24, ID_SCORE, body);
+    add(stat, "Клавиши", 0, 20, 272, 200, 22, 0, bold);
+    add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 298, 640, 20, 0, body);
+    add(stat, "Tab: пересесть в другую машину      Esc: отпустить руль      Ctrl+Alt+D: снова за руль", 0, 20, 320, 640, 20, 0, body);
+    add(stat, "Число машин во вкладке «Режимы», скорость и угол заноса в «Настройках».", 0, 20, 358, 650, 20, 0, body);
     for (i, b, v) in rows { ui.ids.push(i); ui.bars.push(b); ui.vals.push(v); }
     ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
@@ -224,8 +226,9 @@ pub unsafe fn sync() {
     fill_screens();
     let (source, routes, lamps) = UI.with(|u| u.try_borrow().map(|u| (u.source, u.routes, u.lamps)).unwrap_or_default());
     SendMessageW(lamps, BM_SETCHECK, WPARAM(SET.lamps.load(Relaxed) as usize), LPARAM(0));
-    let (race, road) = UI.with(|u| u.try_borrow().map(|u| (u.race, u.road)).unwrap_or_default());
+    let (race, road, score) = UI.with(|u| u.try_borrow().map(|u| (u.race, u.road, u.score)).unwrap_or_default());
     SendMessageW(road, 0x14E, WPARAM(SET.road.load(Relaxed)), LPARAM(0));
+    SendMessageW(score, BM_SETCHECK, WPARAM(SET.score.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(race, BM_SETCHECK, WPARAM(SET.race.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(source, 0x14E, WPARAM(SET.source.load(Relaxed)), LPARAM(0));
     let _ = InvalidateRect(routes, None, false);
@@ -280,6 +283,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
                 ID_LAMPS => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_RACE => { SET.race.fetch_xor(true, Relaxed); settings::save(); sync(); }
+                ID_SCORE => { SET.score.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_RACE_ME => { // окно убираем, чтобы не закрывало дорогу
                     SET.race.store(true, Relaxed); settings::save(); sync();
                     let _ = ShowWindow(h, SW_MINIMIZE);

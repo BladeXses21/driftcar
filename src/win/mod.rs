@@ -280,7 +280,7 @@ pub fn run() {
                 scene.clear(cv.buf(), &mut dirty);
                 present(hwnd, &cv, &scr, &dirty);
             }
-            if let Some(r) = &mut sim.race { r.style = SET.road.load(Relaxed); r.opacity = val(ROAD); r.mark_life = 4.0 * val(MARKS).min(1.5); }
+            if let Some(r) = &mut sim.race { r.style = SET.road.load(Relaxed); r.score.on = SET.score.load(Relaxed); r.opacity = val(ROAD); r.mark_life = 4.0 * val(MARKS).min(1.5); }
             sim.set_tune(settings::tune());
             scene.lamps = SET.lamps.load(Relaxed);
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }

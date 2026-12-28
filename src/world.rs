@@ -204,7 +204,10 @@ impl World {
         let area = self.ghost.rects[0];
         if !self.race.as_ref().is_some_and(|r| r.fits(&self.cars[0])) {
             self.seed = self.seed.wrapping_add(0x9e3779b97f4a7c15);
-            self.race = Some(Race::new(&mut self.cars, area, self.seed));
+            let score = self.race.take().map(|r| r.score); // сменился размер машин: дорога новая, счёт прежний
+            let mut r = Race::new(&mut self.cars, area, self.seed);
+            if let Some(s) = score { r.score = s; }
+            self.race = Some(r);
         }
         self.drove = hands.map(|h| h.0); self.guest = None;
         self.shots(dt, f, true);

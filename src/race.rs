@@ -3,6 +3,7 @@
 //! Одной машиной может рулить человек (Sim::manual), остальных ведёт водитель отсюда: один длинный занос на поворот (Sim::slide).
 //! Начало координат ездит вместе с камерой, поэтому дорога, машины, дым и следы сдвигаются каждый кадр.
 use crate::scene::{over, premul, Band, IRect};
+use crate::score::Score;
 use crate::sim::{Glide, Hands, Rect, Rng, Sim, Skid};
 use std::collections::VecDeque;
 
@@ -55,6 +56,7 @@ pub struct Race {
     pub crossed: usize, // сколько раз не нашлось места и дорога подошла к себе слишком близко
     places: Vec<Place>, lead: usize, slip: [f32; 2], look: [f32; 2], pulse: f32, ahead: f32,
     marks: VecDeque<(Skid, f32, i64)>, // след, возраст, у какой точки дороги оставлен
+    pub score: Score,
     pub style: usize, pub opacity: f32, pub mark_life: f32,
     scale: f32, ky: f32, time: f32, rng: Rng,
 }
@@ -64,7 +66,7 @@ impl Race {
         let (s, ky) = (cars[0].scale, cars[0].ky);
         let mut r = Race {
             road: VecDeque::new(), base: 0, bend: 0.0, kind: 4, side: 1.0, crossed: 0, places: vec![], lead: 0, slip: [0.0; 2], look: [1.0, 0.0], pulse: 0.0, ahead: 44.0,
-            marks: VecDeque::new(), style: 0, opacity: 0.92, mark_life: 4.0, scale: s, ky, time: 0.0, rng: Rng(seed.wrapping_mul(2654435761) | 1),
+            marks: VecDeque::new(), score: Score::default(), style: 0, opacity: 0.92, mark_life: 4.0, scale: s, ky, time: 0.0, rng: Rng(seed.wrapping_mul(2654435761) | 1),
         };
         let at = r.anchor(area);
         // позади старта прямая до самого края экрана
@@ -292,6 +294,7 @@ impl Race {
 
         // --- дорога впереди и позади ---
         let me = self.places[lead];
+        self.score.step(&cars[lead], me.off.abs() > HALF, area, dt);
         self.ahead = (w / s * 1.5).max(44.0);
         while self.road.len() < me.i + ((self.ahead + 4.0) / STEP) as usize { self.grow(); }
         let cut = me.i.saturating_sub((45.0 / STEP) as usize);

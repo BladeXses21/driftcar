@@ -190,7 +190,7 @@ impl Scene {
         }).collect();
 
         let mut cur = std::mem::take(&mut self.cur);
-        if let Some(r) = road { r.bounds(w as f32, h as f32, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
+        if let Some(r) = road { r.bounds(w as f32, h as f32, |a, b, x, y| mark(&mut cur, a, b, x, y)); r.score.bounds(|a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for (c, l) in cars.iter().zip(&lits) { self.glow.bounds(c, l, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for s in &self.slots[..cars.len()] { mark(&mut cur, s.at.x0 as f32, s.at.y0 as f32, s.at.x1 as f32, s.at.y1 as f32); }
         for c in cars.iter() { Fx::fire_bounds(c, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
@@ -228,6 +228,7 @@ impl Scene {
             let cover = |n: usize, x: i32, y: i32| { let r = rects[n]; if x < r.x0 || y < r.y0 || x >= r.x1 || y >= r.y1 { 0 } else { slots[n].sprite.argb[((y - r.y0) * (r.x1 - r.x0) + x - r.x0) as usize] >> 24 } };
             fx.draw_smoke(&mut b, smoke, rects, cover, flashes);
             for c in cars { fx.draw_fire(&mut b, c); }
+            if let Some(r) = road { r.score.draw(&mut b); }
         };
         let busy = todo.iter().filter(|t| **t).count();
         let threads = if busy > 70 { self.threads } else { 1 };
