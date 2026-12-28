@@ -1,0 +1,143 @@
+//! Анализ музыки: из потока сэмплов получаем «интенсивность» 0..1, удары баса и дропы.
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Features {
+    pub intensity: f32, // 0 спокойно .. 1 жёстко
+    pub bass: f32,      // огибающая баса 0..1
+    pub beats: u32,     // счётчик ударов
+    pub drops: u32,     // счётчик резких нарастаний
+    pub silent: bool,
+}
+
+struct LowPass { a: f32, s1: f32, s2: f32 }
+impl LowPass {
+    fn new(fc: f32, sr: f32) -> Self { Self { a: 1.0 - (-std::f32::consts::TAU * fc / sr).exp(), s1: 0.0, s2: 0.0 } }
+    #[inline] fn run(&mut self, x: f32) -> f32 {
+        self.s1 += self.a * (x - self.s1);
+        self.s2 += self.a * (self.s1 - self.s2);
+        self.s2
+    }
+}
+
+const BANDS: usize = 4;
+
+pub struct Analyzer {
+    sr: f32,
+    hop: usize,
+    n: usize,
+    lp: [LowPass; 3],
+    acc: [f32; BANDS],
+    acc_all: f32,
+    prev_db: [f32; BANDS],
+    fast: f32,
+    reference: f32,
+    flux_avg: f32,
+    bass_flux_avg: f32,
+    bright: f32,
+    since_beat: f32,
+    slow_int: f32,
+    since_drop: f32,
+    quiet_t: f32,
+    pub out: Features,
+}
+
+impl Analyzer {
+    pub fn new(sr: f32) -> Self {
+        Self {
+            sr, hop: (sr * 0.012) as usize, n: 0,
+            lp: [LowPass::new(140.0, sr), LowPass::new(700.0, sr), LowPass::new(3000.0, sr)],
+            acc: [0.0; BANDS], acc_all: 0.0, prev_db: [-80.0; BANDS],
+            fast: 0.0, reference: 0.02, flux_avg: 0.0, bass_flux_avg: 0.0, bright: 0.0,
+            since_beat: 1.0, slow_int: 0.0, since_drop: 10.0, quiet_t: 10.0,
+            out: Features { silent: true, ..Default::default() },
+        }
+    }
+
+    /// Средняя громкость сейчас: по ней выбирается, какое устройство слушать.
+    pub fn level(&self) -> f32 { self.fast }
+
+    pub fn push(&mut self, x: f32) {
+        let x = if x.is_finite() { x } else { 0.0 };
+        let l0 = self.lp[0].run(x);
+        let l1 = self.lp[1].run(x);
+        let l2 = self.lp[2].run(x);
+        let b = [l0, l1 - l0, l2 - l1, x - l2];
+        for i in 0..BANDS { self.acc[i] += b[i] * b[i]; }
+        self.acc_all += x * x;
+        self.n += 1;
+        if self.n >= self.hop { self.block(); }
+    }
+
+    /// Звука нет вообще (устройство молчит и не присылает данных).
+    pub fn push_silence(&mut self, seconds: f32) {
+        for _ in 0..(seconds * self.sr) as usize { self.push(0.0); }
+    }
+
+    fn block(&mut self) {
+        let n = self.n as f32;
+        let dt = n / self.sr;
+        let k = |tau: f32| 1.0 - (-dt / tau).exp();
+        let rms = (self.acc_all / n).sqrt();
+        self.fast += (rms - self.fast) * k(0.25);
+
+        // Автоподстройка под громкость трека: помним громкие места ~40 секунд.
+        if self.fast > self.reference { self.reference += (self.fast - self.reference) * k(0.6); }
+        else { self.reference += (self.fast - self.reference) * k(40.0); }
+        self.reference = self.reference.max(0.012);
+
+        let floor = self.reference * 0.05;
+        let mut flux = 0.0;
+        let mut bass_flux = 0.0;
+        for i in 0..BANDS {
+            let r = (self.acc[i] / n).sqrt();
+            let db = 20.0 * (r + floor).log10();
+            let d = (db - self.prev_db[i]).max(0.0);
+            // быстро вверх, плавно вниз: так считаются именно атаки, а не дрожание
+            self.prev_db[i] = db.max(self.prev_db[i] - 90.0 * dt);
+            if i == 0 { bass_flux = d; }
+            flux += d;
+        }
+        let bass_rms = (self.acc[0] / n).sqrt();
+        let hi = (self.acc[3] / n).sqrt();
+        self.flux_avg += (flux - self.flux_avg) * k(1.6);
+        if rms > floor * 2.0 { self.bright += ((hi / rms).min(1.0) - self.bright) * k(1.2); }
+
+        // тишина
+        if rms < 0.0012 { self.quiet_t += dt } else { self.quiet_t = 0.0 }
+        self.out.silent = self.quiet_t > 0.7;
+
+        // удар баса
+        self.since_beat += dt;
+        self.out.bass += ((bass_rms / (self.reference * 0.9)).min(1.0) - self.out.bass)
+            * if bass_rms / self.reference > self.out.bass { k(0.015) } else { k(0.14) };
+        if bass_flux > 1.8 + self.bass_flux_avg * 2.0 && self.since_beat > 0.2 && bass_rms > self.reference * 0.18 {
+            self.out.beats = self.out.beats.wrapping_add(1);
+            self.since_beat = 0.0;
+        }
+        self.bass_flux_avg += (bass_flux - self.bass_flux_avg) * k(1.0);
+
+        // интенсивность
+        let level = (self.fast / self.reference).clamp(0.0, 1.0);
+        let loud = ((20.0 * (self.fast + 1e-6).log10() + 38.0) / 26.0).clamp(0.0, 1.0);
+        let act = (self.flux_avg / dt / 210.0).clamp(0.0, 1.0);
+        let bright = (self.bright / 0.45).clamp(0.0, 1.0);
+        let raw = if self.out.silent { 0.0 } else {
+            let r = (0.46 * act + 0.34 * bright + 0.20 * loud) * (0.35 + 0.65 * level) * 1.25;
+            ((r - 0.36) / 0.56).clamp(0.06, 1.0).powf(1.25)
+        };
+        let tau = if raw > self.out.intensity { 0.35 } else { 1.1 };
+        self.out.intensity += (raw - self.out.intensity) * k(tau);
+
+        // дроп: стало резко жёстче, чем было последние секунды
+        self.since_drop += dt;
+        self.slow_int += (self.out.intensity - self.slow_int) * k(4.0);
+        if self.out.intensity > self.slow_int + 0.2 && self.out.intensity > 0.5 && self.since_drop > 6.0 {
+            self.out.drops = self.out.drops.wrapping_add(1);
+            self.since_drop = 0.0;
+        }
+
+        self.acc = [0.0; BANDS];
+        self.acc_all = 0.0;
+        self.n = 0;
+    }
+}
