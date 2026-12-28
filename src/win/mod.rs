@@ -1,9 +1,13 @@
 //! Прозрачное окно на весь рабочий стол, которое пропускает клики насквозь.
 mod capture;
+mod draw;
 mod gallery;
+mod icons;
 mod panel;
 mod routes;
 mod settings;
+mod text;
+mod theme;
 mod tray;
 mod update;
 mod neon;
@@ -258,6 +262,7 @@ pub fn run() {
             // реакция на музыку: ниже 100% просто мягче, выше ещё и поднимает тихие места
             let g = val(AGGR);
             f.intensity = if g <= 1.0 { f.intensity * g } else { (f.intensity * (1.0 + (g - 1.0) * 0.7) + (g - 1.0) * 0.24).min(1.0) };
+            f.rush *= g.min(1.0);
             if f.silent { f.intensity = 0.0; }
 
             let now_look = (SET.skins_rev.load(Relaxed), val(MARKS), scr.scale());

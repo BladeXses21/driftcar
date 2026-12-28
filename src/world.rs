@@ -4,7 +4,7 @@
 //! то же место, тот же угол, те же перекладки, минимальная дистанция. Ведущий здесь невидимый:
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
-use crate::audio::Features;
+use crate::audio::{Features, CALM};
 use crate::race::Race;
 use crate::route::{Route, FREE, MIX};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
@@ -26,7 +26,7 @@ pub const PLANS: [(&str, Option<Style>); 5] = [
 ];
 
 #[derive(Clone, Copy)]
-struct Mark { d: f32, x: f32, y: f32, phi: f32, v: f32, omega: f32, beta: f32 }
+struct Mark { d: f32, x: f32, y: f32, phi: f32, v: f32, omega: f32, beta: f32, bend: f32, yaw: f32, turn: f32 }
 
 /// Езда по готовому маршруту.
 struct Lane { route: Route, key: (usize, usize, usize, Style, [i32; 5]), t: f32, rate: f32, gap: f32, side: Vec<f32> }
@@ -47,10 +47,11 @@ pub struct World {
     path: VecDeque<Mark>, dist: f32,
     pub style: Style, fresh: bool,
     slots: Vec<usize>, // slots[номер машины] = место в строю
-    backs: Vec<f32>, // на сколько каждое место позади ведущего вдоль линии
+    backs: Vec<f32>, creep: Vec<f32>, // на сколько каждое место позади ведущего вдоль линии
     gap: f32, hold: f32, beats: u32, drops: u32, was_follow: bool,
     pub plan: usize, pub spacing: f32,
     rng: Rng, seed: u64,
+    base: Tune, rush: f32, // ползунки как есть и напор музыки
 }
 
 fn wrap(a: f32) -> f32 { (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI }
@@ -75,7 +76,7 @@ impl World {
         World {
             driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, racing: false, race: None, width: rects.iter().map(|r| r.x1).fold(0.0, f32::max), route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
-            slots: vec![0], backs: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed,
+            slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed, base: Tune::default(), rush: CALM,
         }
     }
 
@@ -107,7 +108,11 @@ impl World {
         if self.cars.len() > n { self.cars.truncate(n); self.fresh = true; }
     }
 
-    pub fn set_tune(&mut self, t: Tune) {
+    pub fn set_tune(&mut self, t: Tune) { self.base = t; self.apply(); }
+    /// Настройки машин с учётом музыки: быстрее темп и жёстче звук, быстрее езда.
+    /// Когда много машин едут порознь, прибавка меньше: на экране тесно.
+    fn apply(&mut self) {
+        let t = Tune { speed: (self.base.speed * (1.0 + 0.85 * (self.rush.min(0.8) - CALM) * if self.style == Style::Solo { 1.0 - 0.2 * (self.cars.len() as f32 - 3.0).clamp(0.0, 4.0) } else { 1.0 })).min(self.base.speed.max(1.9)), ..self.base };
         let n = self.cars.len() as f32;
         // дым делим: от шести машин его больше, чем от одной, но экран не должен утонуть
         let share = n.powf(-0.40);
@@ -175,28 +180,41 @@ impl World {
         let first = self.path[0];
         if d <= first.d { // машина ещё не дождалась своей очереди: место на продолжении линии назад
             let b = d - first.d;
-            return Mark { x: first.x + first.phi.cos() * b, y: first.y + first.phi.sin() * b, d, omega: 0.0, beta: 0.0, ..first };
+            return Mark { x: first.x + first.phi.cos() * b, y: first.y + first.phi.sin() * b, d, omega: 0.0, beta: 0.0, bend: 0.0, yaw: 0.0, turn: 0.0, ..first };
         }
         let i = self.path.partition_point(|m| m.d < d);
         if i >= self.path.len() { return *self.path.back().unwrap(); }
         let (a, b) = (self.path[i - 1], self.path[i]);
         let u = ((d - a.d) / (b.d - a.d).max(1e-3)).clamp(0.0, 1.0);
         let l = |p: f32, q: f32| p + (q - p) * u;
-        Mark { d, x: l(a.x, b.x), y: l(a.y, b.y), phi: a.phi + wrap(b.phi - a.phi) * u, v: l(a.v, b.v), omega: l(a.omega, b.omega), beta: l(a.beta, b.beta) }
+        Mark { d, x: l(a.x, b.x), y: l(a.y, b.y), phi: a.phi + wrap(b.phi - a.phi) * u, v: l(a.v, b.v), omega: l(a.omega, b.omega), beta: l(a.beta, b.beta), bend: l(a.bend, b.bend), yaw: l(a.yaw, b.yaw), turn: l(a.turn, b.turn) }
     }
 
-    /// Раздать места: каждое берёт ближайшая свободная машина.
+    /// Во что машине обойдётся дорога до места: считаем оттуда, где она окажется по инерции.
+    fn cost(&self, i: usize, p: [f32; 2]) -> f32 {
+        let c = &self.cars[i];
+        let l = c.v * 0.45;
+        (c.x + c.phi.cos() * l - p[0]).powi(2) + (c.y + c.phi.sin() * l - p[1]).powi(2)
+    }
+
+    /// Раздать места так, чтобы машины меньше пересекали друг другу дорогу.
     fn assign(&mut self, places: &[[f32; 2]]) {
         let n = self.cars.len();
-        self.slots = vec![0; n];
-        let mut free: Vec<usize> = (0..n).collect();
-        for (k, p) in places.iter().enumerate() {
-            let Some(j) = (0..free.len()).min_by(|a, b| {
-                let d = |i: &usize| { let c = &self.cars[free[*i]]; (c.x - p[0]).hypot(c.y - p[1]) };
-                d(a).total_cmp(&d(b))
-            }) else { break };
-            self.slots[free.swap_remove(j)] = k;
-        }
+        self.slots = (0..n).collect();
+        for _ in 0..20 { if !self.swap(places, 0.0, |_| true) { break; } }
+    }
+
+    /// Обменяться местами, если так обеим ближе в сумме. Возвращает, поменялся ли кто-нибудь.
+    fn swap(&mut self, places: &[[f32; 2]], gain: f32, free: impl Fn(&Sim) -> bool) -> bool {
+        let n = self.cars.len();
+        let mut any = false;
+        for i in 0..n { for j in i + 1..n {
+            if !free(&self.cars[i]) || !free(&self.cars[j]) { continue; }
+            let (a, b) = (self.slots[i], self.slots[j]);
+            let (now, then) = (self.cost(i, places[a]) + self.cost(j, places[b]), self.cost(i, places[b]) + self.cost(j, places[a]));
+            if then + gain < now - 1.0 { self.slots.swap(i, j); any = true; }
+        }}
+        any
     }
 
     /// Кадр гонки.
@@ -210,6 +228,7 @@ impl World {
             self.race = Some(r);
         }
         self.drove = hands.map(|h| h.0); self.guest = None;
+        if let Some((k, _)) = hands { self.cars[k].tune.speed = self.base.speed; }
         self.shots(dt, f, true);
         let Some(mut r) = self.race.take() else { return };
         r.step(&mut self.cars, hands, self.spacing, dt, f, area, self.width);
@@ -232,6 +251,8 @@ impl World {
 
     /// Кадр. Машина, которой управляет человек, едет отдельно, остальные катаются без неё и её объезжают.
     pub fn step(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>) {
+        self.rush += (f.rush - self.rush) * (1.0 - (-dt / 0.9).exp());
+        self.apply();
         let hands = self.driver.map(|(k, h)| (k.min(self.cars.len() - 1), h));
         if self.racing { self.race(dt, f, hands); return; }
         if self.race.take().is_some() || self.cars[0].rects.len() != self.ghost.rects.len() || self.cars[0].rects[0].x0 != self.ghost.rects[0].x0 { self.unrace(); }
@@ -243,7 +264,8 @@ impl World {
         }
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
-        c.hands = Some(h); c.human = true;
+        c.hands = Some(h); c.letgo = false;
+        c.tune.speed = self.base.speed; // за рулём человек: музыка газом не управляет
         c.dodge = (0.0, 1.0); c.zones.clear();
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);
@@ -267,9 +289,9 @@ impl World {
         for t in &mut self.tempers { t.wait -= dt; }
         let rate = self.cars[0].tune.fire_rate;
         if rate <= 0.0 || !(beat || drop) || f.silent && !follow { return; }
-        if drop || (i > 0.5 && self.calm <= 0.0 && self.rng.f() < 0.35) { // все вместе
+        if drop || (i > 0.66 && self.calm <= 0.0 && self.rng.f() < 0.35) { // все вместе
             self.salvos += 1;
-            self.calm = self.rng.r(9.0, 18.0) / rate.max(0.4);
+            self.calm = self.rng.r(9.0, 18.0) / rate.max(0.4) / (1.0 + f.rush);
             let wave = !drop && self.style == Style::Train && self.rng.f() < 0.5;
             let shots = if drop { 4 } else { 2 + (self.rng.f() * 2.0) as usize };
             for k in 0..n {
@@ -283,18 +305,18 @@ impl World {
             }
             return;
         }
-        if i < 0.44 || self.calm > 8.0 && self.rng.f() < 0.5 { return; }
+        if i < 0.58 || self.calm > 8.0 && self.rng.f() < 0.5 { return; }
         // по одной: кто первый решился, тот и стреляет, следующая заметно позже
         let from = (self.rng.f() * n as f32) as usize;
         let mut at = 0.0;
         for k in (0..n).map(|k| (k + from) % n) {
             let t = self.tempers[k];
-            if t.wait > 0.0 || self.cars[k].mode == Mode::Park || self.rng.f() > 0.62 * t.eager * rate.min(1.6) { continue; }
+            if t.wait > 0.0 || self.cars[k].mode == Mode::Park || self.rng.f() > (0.25 + 0.75 * ((i - 0.58) / 0.30).clamp(0.0, 1.0)) * t.eager * rate.min(1.6) { continue; }
             let p = (0.62 + 0.55 * i) * t.power * self.rng.r(0.85, 1.12);
             self.cars[k].pop_in(at, p);
             let mut d = at;
             for _ in 0..3 { if self.rng.f() > t.burst * (0.5 + 0.5 * i) * rate.min(1.5) { break; } d += self.rng.r(0.09, 0.15); let q = p * self.rng.r(0.6, 0.95); self.cars[k].pop_in(d, q); }
-            self.tempers[k].wait = self.rng.r(0.9, 3.2) / (t.eager * rate.max(0.3));
+            self.tempers[k].wait = self.rng.r(0.9, 3.2) / (t.eager * rate.max(0.3)) / (1.0 + 0.8 * f.rush);
             at = d + self.rng.r(0.16, 0.42);
         }
     }
@@ -388,12 +410,20 @@ impl World {
             let slip = tn.drift * ((l.rate - 0.35) / 0.35).clamp(0.0, 1.0);
             (0..n).map(|k| {
                 let t = l.t - l.gap * k as f32;
-                let (p, a) = (l.route.at(t), l.route.at(t + 0.17 * l.rate));
+                let p = l.route.at(t);
                 let o = if st == Style::Sync { let o = formation(n, k); [o[0] * q, o[1] * q] } else { [0.0; 2] };
-                Track { x: p.x + o[0], y: p.y + o[1], phi: p.phi, v: p.v * l.rate, omega: l.route.at(t + 0.08 * l.rate).omega * l.rate, beta: (a.beta * slip).clamp(-1.36, 1.36) }
+                // как линия и угол меняются дальше: машина успевает подготовиться и не дёргается
+                let (h, r) = (0.06, l.rate);
+                let (b, c) = (l.route.at(t - h), l.route.at(t + h));
+                let side = |p: f32| (p * slip).clamp(-1.36, 1.36);
+                let (db, d2) = ((side(c.beta) - side(b.beta)) / (2.0 * h) * r, (side(c.beta) + side(b.beta) - 2.0 * side(p.beta)) / (h * h) * r * r);
+                let bend = (c.omega - b.omega) / (2.0 * h) * r * r;
+                Track { x: p.x + o[0], y: p.y + o[1], phi: p.phi, v: p.v * r, omega: p.omega * r, beta: side(p.beta), bend, yaw: p.omega * r + db, turn: bend + d2, acc: (c.v - b.v) / (2.0 * h) * r * r }
             }).collect()
         };
-        if changed { let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect(); self.assign(&pl); }
+        let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect();
+        // пока едут к своим местам, могут и передумать, если дороги пересеклись
+        if changed { self.assign(&pl); } else { self.swap(&pl, (s * 2.0).powi(2), |c| c.locked < 0.3); }
         for i in 0..n {
             let k = self.slots[i];
             let dodge = self.dodge(i, true);
@@ -433,36 +463,45 @@ impl World {
         for (j, b) in self.cars.iter().enumerate() {
             // те, кто уже встал в строй, держат дистанцию сами
             if j == i { continue; }
-            if grouped && a.locked > 0.6 && b.locked > 0.6 {
-                if self.lane.is_some() { continue; } // на маршруте разъезд просчитан заранее
-                // в цепочке это касается только соседей: пересекая линию хвоста, головные всё равно должны разъехаться
+            // и чем ближе обе к своим местам, тем меньше шарахаются друг от друга: места уже разведены
+            let mut calm = 1.0;
+            if grouped {
+                // в цепочке это касается только соседей: пересекая линию хвоста, головные всё равно должны разъехаться,
+                // а на маршруте разъезд просчитан заранее
                 let (p, q) = (self.slots[i], self.slots[j]);
-                if self.style != Style::Train || p.abs_diff(q) == 1 { continue; }
+                if self.lane.is_some() || self.style != Style::Train || p.abs_diff(q) == 1 {
+                    if a.locked > 0.6 && b.locked > 0.6 { continue; }
+                    calm = 1.0 - 0.85 * a.near * b.near;
+                }
             }
             let r = [b.x - a.x, b.y - a.y];
             let rv = [b.phi.cos() * b.v - av[0], b.phi.sin() * b.v - av[1]];
-            let t = (-(r[0] * rv[0] + r[1] * rv[1]) / (rv[0] * rv[0] + rv[1] * rv[1]).max(1.0)).clamp(0.0, 1.2);
+            let t = (-(r[0] * rv[0] + r[1] * rv[1]) / (rv[0] * rv[0] + rv[1] * rv[1]).max(1.0)).clamp(0.0, 1.5);
             let near = (r[0] + rv[0] * t).hypot(r[1] + rv[1] * t) / s;
-            let sev = (1.0 - near / 2.7).max(0.0) * (1.0 - 0.40 * t);
+            let sev = (1.0 - near / 2.8).max(0.0) * (1.0 - 0.33 * t) * calm;
             if sev <= 0.0 || r[0].hypot(r[1]) > s * 9.0 { continue; }
             let ahead = r[0] * a.phi.cos() + r[1] * a.phi.sin();
-            let side = a.phi.cos() * r[1] - a.phi.sin() * r[0];
-            let yields = if grouped { self.slots[i] > self.slots[j] } else { ahead > 0.0 || (ahead > -s * 0.7 && i > j) };
-            if yields { brake = brake.min(1.0 - 0.85 * sev); }
-            let sev = if yields { sev } else { sev * 0.4 };
-            steer -= (if side.abs() < s * 0.05 { if i > j { 1.0 } else { -1.0 } } else { side.signum() }) * sev * 2.4;
+            // в строю дорогу уступает та, что ещё едет к своему месту
+            let yields = if grouped && (a.locked - b.locked).abs() > 0.3 { a.locked < b.locked } else if grouped { self.slots[i] > self.slots[j] } else { ahead > 0.0 || (ahead > -s * 0.7 && i > j) };
+            if yields { brake = brake.min(1.0 - if grouped { 0.3 } else { 1.7 } * sev); }
+            let sev = if yields { sev } else { sev * 0.2 };
+            // уходим от того места, где разминулись бы ближе всего; сторона меняется плавно
+            let miss = [r[0] + rv[0] * t, r[1] + rv[1] * t];
+            let miss = (a.phi.cos() * miss[1] - a.phi.sin() * miss[0]) / s;
+            let away = (miss * 1.6 + if i > j { 0.25 } else { -0.25 }).clamp(-1.0, 1.0);
+            steer -= away * sev * if grouped { 1.8 } else { 5.5 };
         }
         if let Some([x, y, vx, vy]) = self.guest { // человек едет куда хочет, уступают ему
             let (r, rv) = ([x - a.x, y - a.y], [vx - av[0], vy - av[1]]);
-            let t = (-(r[0] * rv[0] + r[1] * rv[1]) / (rv[0] * rv[0] + rv[1] * rv[1]).max(1.0)).clamp(0.0, 1.0);
-            let sev = (1.0 - (r[0] + rv[0] * t).hypot(r[1] + rv[1] * t) / s / 2.6).max(0.0) * (1.0 - 0.4 * t);
+            let t = (-(r[0] * rv[0] + r[1] * rv[1]) / (rv[0] * rv[0] + rv[1] * rv[1]).max(1.0)).clamp(0.0, 1.8);
+            let sev = (1.0 - (r[0] + rv[0] * t).hypot(r[1] + rv[1] * t) / s / 3.3).max(0.0) * (1.0 - 0.33 * t);
             if sev > 0.0 && r[0].hypot(r[1]) < s * 8.0 {
                 let side = a.phi.cos() * r[1] - a.phi.sin() * r[0];
-                if r[0] * a.phi.cos() + r[1] * a.phi.sin() > 0.0 { brake = brake.min(1.0 - 0.7 * sev); }
-                steer -= if side < 0.0 { -1.0 } else { 1.0 } * sev * 2.6;
+                if r[0] * a.phi.cos() + r[1] * a.phi.sin() > 0.0 { brake = brake.min(1.0 - 0.4 * sev); }
+                steer -= if side < 0.0 { -1.0 } else { 1.0 } * sev * 5.0;
             }
         }
-        (steer.clamp(-3.0, 3.0), brake)
+        (steer.clamp(-3.0, 3.0), brake.max(0.1))
     }
 
     fn group(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>, changed: bool, from_solo: bool) {
@@ -472,7 +511,7 @@ impl World {
         if from_solo { // ведущий продолжает движение первой машины
             let c = &self.cars[0];
             let g = &mut self.ghost;
-            (g.x, g.y, g.phi, g.v, g.beta) = (c.x, c.y, c.phi, c.v, c.beta);
+            g.copy_motion(c);
             g.regroup();
             self.path.clear(); self.dist = 0.0;
         }
@@ -486,12 +525,24 @@ impl World {
             self.ghost.trail = (0..(far * 2.0) as usize).map(|i| { let m = self.at(self.dist - i as f32 * 0.5 * s); [m.x, m.y] }).collect();
             self.ghost.tail = self.backs.iter().map(|b| b / s + 0.3).collect();
         }
+        // колонна едет с одной скоростью, а повороты у всех свои: ведущий не разгоняется, пока хвост ещё в крутой дуге
+        self.ghost.cap = f32::MAX;
+        if st != Style::Sync && self.path.len() > 2 && self.backs.len() == n {
+            let v = self.ghost.v;
+            for b in &self.backs { for ahead in [-0.2f32, 0.0, 0.2, 0.4] {
+                let m = self.at(self.dist - v * 0.22 - b + v * ahead);
+                if m.v > s * 0.8 { self.ghost.cap = self.ghost.cap.min((10.0 * s * m.v / m.omega.abs().max(0.05)).sqrt()); }
+            }}
+        }
+        // строй ещё собирается: ведущий не торопится и даёт себя догнать
+        let ready = self.cars.iter().map(|c| c.locked).sum::<f32>() / n as f32;
+        self.ghost.cap = self.ghost.cap.min(s * 9.0 * (0.3 + 0.7 * ready));
         self.ghost.set_cursor(cursor);
         let (ox, oy) = (self.ghost.x, self.ghost.y);
         self.ghost.step(dt, f);
         let g = &self.ghost;
         self.dist += (g.x - ox).hypot(g.y - oy);
-        let m = Mark { d: self.dist, x: g.x, y: g.y, phi: g.phi, v: g.v, omega: g.omega(), beta: g.beta };
+        let m = Mark { d: self.dist, x: g.x, y: g.y, phi: g.phi, v: g.v, omega: g.omega(), beta: g.beta, bend: g.motion().0, yaw: g.motion().1, turn: g.motion().2 };
         let long = self.path.len() > 1;
         match self.path.back_mut() {
             Some(b) if self.dist - b.d < s * 0.03 && long => { let d = b.d; *b = Mark { d, ..m }; }
@@ -503,8 +554,9 @@ impl World {
         let want = match st {
             Style::Carousel if g.mode == Mode::Drift || g.mode == Mode::Eight => (circ * g.turn_radius() / s / n as f32).clamp(2.4, 14.0),
             Style::Carousel => 3.2,
-            _ => (2.6 - 0.42 * (g.beta.abs() / 0.9).min(1.0)) * self.spacing,
+            _ => (2.6 - 0.42 * (g.beta.abs() / 0.9).min(1.0)) * self.spacing * (1.0 + 0.4 * (self.rush - CALM).clamp(0.0, 0.6)), // быстрее едем, больше дистанция
         };
+        if changed { self.gap = want; }
         self.gap += (want - self.gap).clamp(-1.3 * dt, 1.1 * dt);
 
         let (gv, parked) = (g.v, g.mode == Mode::Park);
@@ -523,17 +575,30 @@ impl World {
                 pts.push(self.at(head - b));
             }
         }
-        if from_solo || self.backs.len() != n { self.backs = want.clone(); }
-        for k in 0..n { self.backs[k] += (want[k] - self.backs[k]).clamp(-1.6 * s * dt, 4.5 * s * dt); }
+        // новый строй: места сразу там, где им быть, иначе все поедут в одну точку
+        if changed || self.backs.len() != n { self.backs = want.clone(); self.creep = vec![0.0; n]; }
+        // места ползут вдоль линии не рывком: скорость сползания тоже набирается постепенно
+        self.creep.resize(n, 0.0);
+        for k in 0..n {
+            let v = ((want[k] - self.backs[k]) * 1.6).clamp(-1.3 * s, 2.2 * s);
+            self.creep[k] += (v - self.creep[k]) * (1.0 - (-dt / 0.30).exp());
+            self.backs[k] += self.creep[k] * dt;
+        }
+        let acc = self.ghost.pull();
         let refs: Vec<Track> = (0..n).map(|k| {
             let back = self.backs[k];
             let p = self.at(head - back);
             // угол берём чуть раньше по линии: перекладка идёт по цепочке почти одновременно
             let b = if back > 0.0 { self.at(head - back * 0.72) } else { self.at(self.dist - gv * 0.05) };
             let o = if st == Style::Sync { let o = formation(n, k); let q = self.spacing.max(0.85) * s; [o[0] * q, o[1] * q] } else { [0.0; 2] };
-            Track { x: p.x + o[0], y: p.y + o[1], phi: p.phi, v: gv, omega: if p.v > s * 0.4 { p.omega / p.v * gv } else { 0.0 }, beta: b.beta }
+            // линия та же, а едут по ней сейчас с другой скоростью
+            let rate = |m: &Mark| if m.v > s * 0.4 { (gv / m.v).min(1.6) } else { 0.0 };
+            let (q, qb) = (rate(&p), rate(&b));
+            Track { x: p.x + o[0], y: p.y + o[1], phi: p.phi, v: (gv - self.creep[k]).max(0.0), omega: p.omega * q, beta: b.beta, bend: p.bend * q * q, yaw: p.omega * q + (b.yaw - b.omega) * qb, turn: p.bend * q * q + (b.turn - b.bend) * qb * qb, acc }
         }).collect();
-        if changed { let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect(); self.assign(&pl); }
+        let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect();
+        // пока едут к своим местам, могут и передумать, если дороги пересеклись
+        if changed { self.assign(&pl); } else { self.swap(&pl, (s * 2.0).powi(2), |c| c.locked < 0.3); }
 
         self.ghost.fired.clear(); // стреляют сами машины, см. shots
         let mut fc = *f;
@@ -554,6 +619,7 @@ impl World {
     fn separate(&mut self, dt: f32) {
         let n = self.cars.len();
         let solo = self.style == Style::Solo;
+        let mut push = vec![[0.0f32; 2]; n];
         for i in 0..n { for j in i + 1..n {
             let (a, b) = { let (l, r) = self.cars.split_at_mut(j); (&mut l[i], &mut r[0]) };
             let s = a.scale;
@@ -563,15 +629,27 @@ impl World {
             for p in [-0.52f32, 0.0, 0.52] { for q in [-0.52f32, 0.0, 0.52] {
                 let d = [a.x + ha.cos() * p * s - b.x - hb.cos() * q * s, a.y + ha.sin() * p * s - b.y - hb.sin() * q * s];
                 let l = d[0].hypot(d[1]).max(1e-3);
-                let over = s * 0.96 - l;
+                let over = s * 1.04 - l;
                 if over > worst.0 { worst = (over, [d[0] / l, d[1] / l]); }
             }}
+            // оказались почти одна на другой: расходимся в стороны, а не дрожим на месте
+            let mid = [a.x - b.x, a.y - b.y];
+            if mid[0].hypot(mid[1]) < s * 0.55 {
+                let side = if ha.cos() * mid[1] - ha.sin() * mid[0] >= 0.0 { 0.4 } else { -0.4 };
+                let v = [mid[0] - ha.sin() * side * s, mid[1] + ha.cos() * side * s];
+                let l = v[0].hypot(v[1]).max(1e-3);
+                worst.1 = [v[0] / l, v[1] / l];
+            }
             if worst.0 > 0.0 {
-                let k = worst.0 * 0.5 * (1.0 - (-dt * 22.0).exp());
-                a.x += worst.1[0] * k; a.y += worst.1[1] * k;
-                b.x -= worst.1[0] * k; b.y -= worst.1[1] * k;
-                if solo && worst.0 > s * 0.04 { let p = [a.x, a.y]; b.bail(p); }
+                push[i][0] += worst.1[0] * worst.0 * 9.0; push[i][1] += worst.1[1] * worst.0 * 9.0;
+                push[j][0] -= worst.1[0] * worst.0 * 9.0; push[j][1] -= worst.1[1] * worst.0 * 9.0;
+                if solo && worst.0 > s * 0.12 { let p = [a.x, a.y]; b.bail(p); }
             }
         }}
+        // толкаем не рывком: скорость отталкивания набирается и гаснет плавно
+        for (c, p) in self.cars.iter_mut().zip(push) {
+            for k in 0..2 { c.shove[k] += (p[k] - c.shove[k]) * (1.0 - (-dt / 0.10).exp()); }
+            c.x += c.shove[0] * dt; c.y += c.shove[1] * dt;
+        }
     }
 }

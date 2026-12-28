@@ -35,7 +35,8 @@ jobs:
           cargo build --release --locked --target x86_64-pc-windows-gnu --bin DriftCar
           mkdir dist
           cp target/x86_64-pc-windows-gnu/release/DriftCar.exe dist/
-          echo "${{ steps.v.outputs.version }} $(sha256sum dist/DriftCar.exe | cut -d' ' -f1)" > dist/version.txt
+          # 5.1.1 не менять: по нему программы со старой нумерацией (по 5.1.0) понимают, что есть обновление
+          echo "5.1.1 $(sha256sum dist/DriftCar.exe | cut -d' ' -f1) ${{ steps.v.outputs.version }}" > dist/version.txt
       - name: Выпуск
         if: steps.v.outputs.new == 'true'
         env:

@@ -185,7 +185,7 @@ impl Scene {
             Lit {
                 size: if self.top_view { skin_of(k).size } else { 1.0 }, neon, lamp: self.lamp, power: 0.80 + 0.32 * self.bass,
                 colors: if neon > 0 { Glow::colors(neon, self.phase, f.beats) } else { vec![] },
-                mark: if c.human { 1.0 + c.time } else { 0.0 },
+                mark: if c.hands.is_some() && !c.letgo { 1.0 + c.time } else { 0.0 },
             }
         }).collect();
 

@@ -249,7 +249,7 @@ impl Race {
             let c = &mut cars[k];
             if c.rects.len() != 1 || c.rects[0].x0 != -FAR { c.rects = vec![Rect { x0: -FAR, y0: -FAR, x1: FAR, y1: FAR }]; }
             c.dodge = (0.0, 1.0); c.zones.clear();
-            c.hands = h; c.glide = g; c.human = h.is_some();
+            c.hands = h; c.glide = g; c.letgo = false;
             c.step(dt, f);
             // за дорогой рыхло: машина вязнет
             if at.off.abs() > HALF + 0.25 { c.v -= c.v * (1.9 * dt).min(1.0) * ((at.off.abs() - HALF) * 0.8).min(1.0); }
