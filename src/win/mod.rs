@@ -10,7 +10,7 @@ mod neon;
 mod wheel;
 
 use driftcar::{audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
-use settings::{val, AGGR, CARS, DIST, MARKS, SET, SILENT, SIZE};
+use settings::{val, AGGR, CARS, DIST, MARKS, ROAD, SET, SILENT, SIZE};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -266,6 +266,12 @@ pub fn run() {
             sim.plan = SET.plan.load(Relaxed);
             sim.spacing = val(DIST);
             sim.route = SET.route.load(Relaxed);
+            if sim.racing != SET.race.load(Relaxed) { // следы свободной езды гонке не нужны, и наоборот
+                sim.racing = !sim.racing;
+                scene.clear(cv.buf(), &mut dirty);
+                present(hwnd, &cv, &scr, &dirty);
+            }
+            if let Some(r) = &mut sim.race { r.style = SET.road.load(Relaxed); r.opacity = val(ROAD); r.mark_life = 4.0 * val(MARKS).min(1.5); }
             sim.set_tune(settings::tune());
             scene.lamps = SET.lamps.load(Relaxed);
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }
@@ -291,7 +297,7 @@ pub fn run() {
             last = Instant::now();
             shown = sim.cars.len();
             sim.step(dt, &f, cursor);
-            scene.frame(&mut sim.cars, &f, dt, cv.buf(), &mut dirty);
+            scene.frame_on(sim.race.as_ref(), &mut sim.cars, &f, dt, cv.buf(), &mut dirty);
             present(hwnd, &cv, &scr, &dirty);
         }
         tray::remove();
