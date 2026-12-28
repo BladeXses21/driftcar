@@ -16,7 +16,7 @@ macro_rules! png { ($k:literal, $n:literal, $s:literal) => { Skin { key: $k, nam
 const fn vette(key: &'static str, name: &'static str, c: [f32; 3]) -> Skin { Skin { key, name, look: Look::Corvette(c), size: 1.0 } }
 const fn toon(key: &'static str, name: &'static str, c: usize) -> Skin { Skin { key, name, look: Look::Toon(c), size: 0.9 } }
 
-pub const SKINS: [Skin; 21] = [
+pub const SKINS: [Skin; 22] = [
     Skin { key: "corvette", name: "Corvette\nчёрный", look: Look::Png(CORVETTE), size: 1.0 },
     vette("corvette_red", "Corvette\nкрасный", [0.90, 0.13, 0.15]),
     vette("corvette_blue", "Corvette\nсиний", [0.12, 0.40, 0.95]),
@@ -32,6 +32,7 @@ pub const SKINS: [Skin; 21] = [
     png!("bus_blue", "Буханка\nсиняя", 1.04),
     png!("bus_pink", "Буханка\nрозовая", 1.04),
     png!("bus_bread", "Буханка\nбатон", 1.04),
+    png!("lashes_pink", "Розовая\nс ресницами", 0.94),
     toon("toon_teal", "Мультяшная\nбирюзовая", 0),
     toon("toon_red", "Мультяшная\nкрасная", 1),
     toon("toon_yellow", "Мультяшная\nжёлтая", 2),

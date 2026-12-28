@@ -22,10 +22,12 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$v уже выпущена"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
       - name: Инструменты
+        if: steps.v.outputs.new == 'true'
         run: |
           sudo apt-get update && sudo apt-get install -y mingw-w64
           rustup target add x86_64-pc-windows-gnu
       - name: Сборка
+        if: steps.v.outputs.new == 'true'
         env:
           DRIFTCAR_REPO: ${{ github.repository }}
         run: |

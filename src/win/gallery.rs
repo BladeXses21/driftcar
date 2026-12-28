@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const COLS: i32 = 7;
+const COLS: i32 = 8;
 struct Tile { art: Art, drawn: bool }
 struct St { tiles: Vec<Option<Tile>>, hover: Option<usize>, turn: f32, font: HFONT, bold: HFONT }
 thread_local! { static ST: RefCell<Option<St>> = const { RefCell::new(None) }; }
@@ -19,7 +19,7 @@ pub unsafe fn register(hi: HINSTANCE) {
 }
 
 fn cell(i: usize, r: &RECT) -> RECT {
-    let (w, h) = (r.right / COLS, r.bottom / (SKINS.len() as i32).div_euclid(COLS).max(1));
+    let (w, h) = (r.right / COLS, r.bottom / (SKINS.len() as i32 + COLS - 1).div_euclid(COLS).max(1));
     let (x, y) = (i as i32 % COLS * w, i as i32 / COLS * h);
     let g = (w / 26).max(2);
     RECT { left: x + g, top: y + g, right: x + w - g, bottom: y + h - g }
