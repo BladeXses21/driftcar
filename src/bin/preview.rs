@@ -74,7 +74,7 @@ fn main() {
                 let m = if t < 1.0 { Hands { gas: 1.0, ..Default::default() } } else if t < 5.0 { Hands { gas: 1.0, steer: 1.0, hand: t < 1.35, ..Default::default() } } else { Hands { gas: 1.0, steer: if t < 5.25 { -0.5 } else { 0.0 }, ..Default::default() } };
                 wd.driver = Some((0, m)); wd.step(1.0/60.0, &f, None); wd.cars[0].letgo = true; let t0 = std::time::Instant::now(); s.frame(&mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty); wd.cars[0].letgo = false; ms += t0.elapsed().as_secs_f32() * 1000.0;
                 if fr % 60 == 30 { println!("{t:.1} c: клубов {}, v {:.1}, занос {:.0}°", wd.cars[0].smoke.len(), wd.cars[0].v / 90.0, wd.cars[0].beta.to_degrees()); }
-                if a[3..].iter().any(|x| (x.parse::<f32>().unwrap() * 60.0) as usize == fr) { save(&format!("{}_{fr:05}.ppm", a[2]), w, h, &buf, bg); } }
+                if a[3..].iter().any(|x| (x.parse::<f32>().unwrap() * 60.0) as usize == fr) { println!("@ {fr:05} {:.0} {:.0}", wd.cars[0].x, wd.cars[0].y); save(&format!("{}_{fr:05}.ppm", a[2]), w, h, &buf, bg); } }
             println!("{:.1} мс на кадр", ms / 540.0);
         }
         "mic" => { // комната: шум, потом та же музыка тихо из колонок, потом хлопки

@@ -33,24 +33,24 @@ pub struct Smoke {
     cling: f32, // насколько легко карман за машиной увлекает этот клуб
 }
 impl Smoke {
-    pub fn radius(&self) -> f32 { let u = (self.grown / self.life).min(1.0); self.r0 + (self.r1 - self.r0) * (1.0 - (1.0 - u).powf(2.4)) }
+    pub fn radius(&self) -> f32 { let u = (self.grown / self.life).min(1.0); self.r0 + (self.r1 - self.r0) * (1.0 - (1.0 - u).powf(3.0)) }
     /// Плотность: быстро набирается, потом расплывается вместе с объёмом.
     pub fn density(&self) -> f32 {
         let u = self.age / self.life;
-        self.dens * (self.age / 0.07).min(1.0) * (1.0 - u).powf(1.25) * (self.r1 / self.radius()).powf(0.55)
+        self.dens * (self.age / 0.035).min(1.0) * (1.0 - u).powf(1.25) * (self.r1 / self.radius()).powf(0.55)
     }
 }
 
-/// Воздух за машиной. Позади кузова тянется карман длиной около 1,2 ширины: воздух в нём едет вместе с машиной
-/// и крутится двумя встречными вихрями (к кузову по середине, обратно по краям, до 0,35 скорости потока).
-/// Дым сперва накручивается на буксующие задние колёса, потом тяжёлым облаком сходит с них. Машина уходит в поворот,
-/// а облако по инерции несёт дальше, поэтому в заносе карман сидит на корме сбоку, снаружи поворота, и дым копится там. Когда машина выпрямляется и уезжает, карман его теряет, и тянется шлейф.
+/// Воздух за машиной. Дым рождается там, где задние колёса буксуют, и остаётся на этом месте: за машиной его тянет
+/// совсем слегка. В заносе борт, которым машина идёт вперёд, чистый, его обдувает; дым узким плотным языком сходит
+/// с кормы у другого борта и распушается уже позади широким шлейфом.
 #[derive(Clone, Copy, Default)]
 struct Wake {
     spin: f32, heat: f32,          // колёса крутятся быстрее дороги (полудлин в секунду) и нагрев резины 0..1
     hold: f32,                     // держит ли карман дым, 0..1
     at: [f32; 2], v: [f32; 2],     // начало кармана у заднего бампера и его скорость
     ax: [f32; 2], wide: f32, long: f32, yaw: f32, // куда он вытянут, полуширина и длина в полудлинах, вращение вместе с машиной
+    lee: f32, open: f32,           // борт, за которым в заносе затишье (-1..1), и насколько занос уже раскачался
     fresh: bool,
 }
 impl Wake {
@@ -65,7 +65,7 @@ impl Wake {
         // дальше кармана воздух ещё тянется за машиной, всё слабее: по нему дым вытягивается в шлейф
         let u = self.v[0].hypot(self.v[1]) / s;
         let spread = self.wide * 0.9 + 0.10 * q.max(0.0);
-        let far = if q > 0.0 { 0.66 * (-(q - self.long).max(0.0) / 4.2).exp() * (-(n / spread).powi(2)).exp() * (u / 3.0).min(1.0) } else { 0.0 };
+        let far = if q > 0.0 { 0.12 * (-(q - self.long).max(0.0) / 4.2).exp() * (-(n / spread).powi(2)).exp() * (u / 3.0).min(1.0) } else { 0.0 };
         let k = near.max(far);
         if k < 0.01 { return ([0.0; 2], 0.0); }
         // два вихря: сила от скорости потока и от струи с колёс
@@ -788,26 +788,29 @@ impl Sim {
         let to = slip * (4.5 + 3.5 * i);
         w.spin += (to - w.spin) * lag(dt, if to > w.spin { 0.28 } else { 0.40 });
         w.heat += (slip.min(1.0) - w.heat) * lag(dt, if slip > w.heat { 0.30 } else { 0.65 });
+        // первый дым плотный и узкий, пышным он становится, когда занос раскачался
+        w.open += (slip.min(1.0) - w.open) * lag(dt, if slip > w.open { 0.9 } else { 0.8 });
         // карман держит дым, пока машина стоит боком; на ходу вперёд его сдувает
-        let to = if drive { 0.34 + 0.66 * slip } else { 0.0 };
+        let to = if drive { 0.10 + 0.08 * slip } else { 0.0 };
         w.hold += (to - w.hold) * lag(dt, if to > w.hold { 0.25 } else { 0.95 });
-        // нос смотрит внутрь поворота, наружу другой борт: туда дым и выносит
-        let out = -(self.beta.sin() * 1.5).clamp(-1.0, 1.0);
-        let back = 0.80 - 0.40 * out.abs();
-        let at = [self.x + (-cs * back - sn * out * 0.22) * s, self.y + (-sn * back + cs * out * 0.22) * s];
+        // в заносе один борт идёт вперёд и режет воздух, карман сидит за другим
+        let lee = (self.beta.sin() * 2.2).clamp(-1.0, 1.0);
+        w.lee += (lee - w.lee) * lag(dt, 0.10);
+        let lee = w.lee;
+        let back = 0.80 - 0.10 * lee.abs();
+        let at = [self.x + (-cs * back - sn * lee * 0.20) * s, self.y + (-sn * back + cs * lee * 0.20) * s];
         let mv = [(at[0] - w.at[0]) / dt.max(1e-4), (at[1] - w.at[1]) / dt.max(1e-4)];
         w.at = at;
         if !w.fresh || mv[0].hypot(mv[1]) > s * 25.0 { w.fresh = true; w.v = [0.0; 2]; w.ax = [-cs, -sn]; w.wide = 0.6; w.long = 1.1; return; }
         for k in 0..2 { w.v[k] += (mv[k] - w.v[k]) * lag(dt, 0.05); }
-        // на прямой вытянут назад, в заносе вбок и немного назад
-        let (b, o) = (1.0 - 0.58 * out.abs(), out * 1.05);
-        let (tx, ty) = (-cs * b - sn * o, -sn * b + cs * o);
+        // вытянут туда, откуда машина едет, а не туда, куда смотрит корма
+        let (tx, ty) = if self.v > 0.0 { (-self.phi.cos(), -self.phi.sin()) } else { (-cs, -sn) };
         for (k, t) in [tx, ty].into_iter().enumerate() { w.ax[k] += (t - w.ax[k]) * lag(dt, 0.14); }
         let l = w.ax[0].hypot(w.ax[1]).max(1e-3);
         w.ax = [w.ax[0] / l, w.ax[1] / l];
         // боком машина заслоняет больше воздуха, и карман шире
         let across = self.beta.sin().abs();
-        w.wide += (0.54 + 0.52 * across - w.wide) * lag(dt, 0.3);
+        w.wide += (0.50 + 0.30 * across - w.wide) * lag(dt, 0.3);
         w.long = 1.2 * 2.0 * w.wide;
         w.yaw = self.yaw;
     }
@@ -818,35 +821,40 @@ impl Sim {
         self.stir(dt, i);
         let wake = self.wake;
         let (tsn, tcs) = (self.phi + self.beta).sin_cos();
-        let (cx0, cy0, vx0, vy0, yaw) = (self.x, self.y, self.phi.cos() * self.v, self.phi.sin() * self.v, self.yaw);
+        let (cx0, cy0, vx0, vy0) = (self.x, self.y, self.phi.cos() * self.v, self.phi.sin() * self.v);
         for p in &mut self.smoke {
-            if p.tie > 0.0 { // намотан на колесо: по земле назад, поверху вперёд, круг за кругом всё шире
+            let side = if p.wheel == 0 { 1.0 } else { -1.0 };
+            if p.tie > 0.0 { // сошёл с колеса и прижат к кузову: узкий плотный язык по корме к подветренному борту
                 p.tie -= dt * (1.0 + 2.6 * (1.0 - wake.spin / 4.0).clamp(0.0, 1.0)); // колесо зацепилось: дым с него сходит
                 let u = (1.0 - p.tie / p.tied).clamp(0.0, 1.0);
                 p.turn += (4.0 + 0.9 * wake.spin) * dt * (1.0 - 0.45 * u);
-                let r = 0.13 + 0.33 * u;
-                let side = if p.wheel == 0 { 1.0 } else { -1.0 };
-                // часть дыма колесо забрасывает наверх, на багажник и заднее стекло, остальное выходит из-под арки наружу
-                let over = ((p.cling - 0.80) * 5.0).clamp(0.0, 1.0);
-                let (lx, ly) = (-0.60 + 0.24 * over * u - r * p.turn.cos(), side * (0.36 + (0.26 - 0.44 * over) * u * u) + (p.cling - 0.85) * 0.5);
+                let r = 0.08 + 0.12 * u;
+                // дым с борта, которым машина идёт вперёд, встречный воздух перекидывает через багажник на другой борт
+                let far = (-side * wake.lee).max(0.0);
+                let lx = -0.54 + 0.34 * (1.0 - u) * wake.lee.abs() * (1.0 - 0.6 * far) - 0.10 * u - r * p.turn.cos();
+                let ly = side * (0.36 - 0.10 * far) + wake.lee * u * (0.10 + 0.50 * far) + (p.cling - 0.85) * 0.3;
                 let (rx, ry) = ((lx * tcs - ly * tsn) * s, (lx * tsn + ly * tcs) * s);
                 let roll = r * p.turn.sin() * 2.2 * s; // скорость самого вихря, с ней клуб и сойдёт
-                p.vx = vx0 - yaw * ry + tcs * roll; p.vy = vy0 + yaw * rx + tsn * roll;
+                p.vx = vx0 * 0.30 + tcs * roll * 0.5; p.vy = vy0 * 0.30 + tsn * roll * 0.5; // остаётся, где родился, с малой долей хода машины
                 p.x = cx0 + rx; p.y = cy0 + ry; p.z = (0.25 + r * p.turn.sin().max(-0.6)) * s;
                 p.rot += p.vr * dt * 4.0;
-                p.grown += dt; p.age += dt * 0.6;
+                p.grown += dt * 0.35; p.age += dt * 0.6; // у кузова сжат, распушится уже позади
                 continue;
             }
             // завихрения двух масштабов: поле без источников, дым крутит, а не раздувает
             let (x, y) = (p.x / s, p.y / s);
             let (a, b) = (0.9 * x + 0.5 * t, 1.1 * y - 0.4 * t);
             let (c, d) = (2.3 * x - 0.9 * y - 0.8 * t, 1.9 * y + 0.7 * x + 0.6 * t);
-            let cx = -1.1 * a.sin() * b.sin() * 0.40 - 1.9 * c.sin() * d.sin() * 0.13;
-            let cy = -0.9 * a.cos() * b.cos() * 0.40 - 2.3 * c.cos() * d.cos() * 0.13;
+            let cx = -1.1 * a.sin() * b.sin() * 0.40 - 1.9 * c.sin() * d.sin() * 0.24;
+            let cy = -0.9 * a.cos() * b.cos() * 0.40 - 2.3 * c.cos() * d.cos() * 0.24;
             let ([wx, wy], grab) = wake.air(p.x, p.y, s);
-            let g = grab * p.cling;
-            // дым тяжёлый: воздух тормозит его не сразу, и на дуге его выносит наружу
-            let k = lag(dt, 0.58 * (1.0 - grab).powi(2) + 0.075);
+            // борт, которым машина идёт вперёд, обдувает встречный воздух: дым там не держится
+            let (bx, by) = (p.x - cx0, p.y - cy0);
+            let (lx, ly) = ((bx * tcs + by * tsn) / s, (by * tcs - bx * tsn) / s);
+            let bare = ((-ly * wake.lee - 0.10) * 3.0).clamp(0.0, 1.0) * ((lx + 1.5) * 2.0).clamp(0.0, 1.0);
+            let g = grab * p.cling * (1.0 - bare);
+            // дым тяжёлый: воздух тормозит его не сразу
+            let k = lag(dt, (0.30 * (1.0 - grab).powi(2) + 0.075) * (1.0 - 0.7 * bare));
             p.vx += ((cx + 0.16) * s * (1.0 - g) + (wx + cx * 0.9 * s) * g - p.vx) * k;
             p.vy += ((cy - 0.10) * s * (1.0 - g) + (wy + cy * 0.9 * s) * g - p.vy) * k;
             p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
@@ -885,14 +893,16 @@ impl Sim {
             }
             // резина дымит, когда колесо крутится быстрее дороги и уже нагрелось; дым увлекает само колесо
             let burnt = self.wake.heat * (self.wake.spin / (4.0 + 3.0 * i)).min(1.2);
-            self.emit += dt * burnt * (52.0 + 44.0 * i) * self.tune.smoke;
+            self.emit += dt * (burnt - 0.06).max(0.0).sqrt() * (60.0 + 45.0 * i) * self.tune.smoke;
             while self.emit > 1.0 {
                 self.emit -= 1.0;
-                let k = (self.rng.f() > 0.25 + 0.5 * outer[0]) as usize;
-                let (r1, life, dens) = (self.rng.r(1.15, 1.85), self.rng.r(2.0, 3.3), self.rng.r(0.30, 0.50) * (0.55 + 0.45 * burnt.min(1.0)));
+                let k = (self.rng.f() > 0.5 + 0.22 * self.wake.lee) as usize;
+                let open = self.wake.open;
+                let gust = 0.82 + 0.30 * (t * 11.0).sin() * (t * 4.7).cos() + 0.14 * (t * 23.0).sin(); // колесо рвёт дым порциями, край шлейфа бугристый
+                let (r1, life, dens) = (self.rng.r(1.3, 2.7) * gust * (0.42 + 0.58 * open), self.rng.r(2.0, 3.3), self.rng.r(0.30, 0.50) * (1.6 - 0.6 * open) * (0.15 + 0.85 * burnt.min(1.0).sqrt()));
                 let n = self.smoke.len();
                 self.puff(wheels[k], self.wake.v, 0.20, r1, life, dens);
-                let (t, ph) = (self.rng.r(0.30, 0.85), self.rng.r(-0.5, 0.9));
+                let (t, ph) = (self.rng.r(0.07, 0.25), self.rng.r(-0.5, 0.9));
                 if let Some(p) = self.smoke.get_mut(n) { p.tie = t; p.tied = t; p.wheel = k; p.turn = ph; }
             }
         }
