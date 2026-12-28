@@ -1,5 +1,7 @@
 //! Автообновление через выпуски на GitHub.
-//! В каждом выпуске лежат DriftCar.exe и version.txt: номер версии и SHA-256 файла.
+//! В каждом выпуске лежат DriftCar.exe и version.txt: «5.1.1 SHA-256 0.5.1».
+//! Первое число неизменное, для программ со старой нумерацией (по 5.1.0): они сравнивают его и всегда
+//! забирают свежий выпуск. Настоящий номер версии третий.
 //! Скачиваем по HTTPS, сверяем сумму, подменяем себя и перезапускаемся.
 use super::settings::{self, SET};
 use driftcar::skins;
@@ -132,7 +134,7 @@ fn run(asked: bool) -> Result<String, String> {
     let info = get(&format!("{base}/version.txt"), 4096)?;
     let info = String::from_utf8_lossy(&info).into_owned();
     let mut l = info.split_whitespace();
-    let (ver, sum) = (l.next().unwrap_or(""), l.next().unwrap_or("").to_lowercase());
+    let (_, sum, ver) = (l.next(), l.next().unwrap_or("").to_lowercase(), l.next().unwrap_or(""));
     let new = parse(ver).ok_or("в выпуске непонятный номер версии")?;
     if new <= parse(VERSION).unwrap() { return Ok(format!("Стоит последняя версия, {VERSION}.")); }
     if sum.len() != 64 { return Err("в выпуске нет контрольной суммы".into()); }
