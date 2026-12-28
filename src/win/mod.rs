@@ -169,6 +169,7 @@ pub fn run() {
             std::thread::sleep(Duration::from_millis(250));
         };
         timeBeginPeriod(1);
+        update::load_addons();
         settings::load();
 
         let feats = Arc::new(Mutex::new(Features { silent: true, ..Default::default() }));

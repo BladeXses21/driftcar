@@ -1,6 +1,6 @@
 //! Настройки: простой текстовый файл в %APPDATA%\DriftCar.
 use std::path::PathBuf;
-use driftcar::{sim::Tune, skins::SKINS};
+use driftcar::{sim::Tune, skins::{find as skin_id, skin}};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::core::w;
@@ -74,9 +74,11 @@ pub fn repo() -> String {
 }
 pub fn skins() -> Vec<usize> { SET.skins.lock().unwrap().clone() }
 pub fn set_skins(v: Vec<usize>) { if !v.is_empty() { *SET.skins.lock().unwrap() = v; SET.skins_rev.fetch_add(1, Relaxed); } }
-fn skin_id(k: &str) -> Option<usize> { SKINS.iter().position(|s| s.key == k) }
 
 fn path() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("APPDATA")?).join("DriftCar").join("settings.txt")) }
+
+/// Папка с дополнениями.
+pub fn addons_dir() -> Option<PathBuf> { Some(path()?.with_file_name("skins")) }
 
 pub fn load() {
     let t = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
@@ -113,7 +115,7 @@ pub fn load() {
 pub fn save() {
     let Some(p) = path() else { return };
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    let keys: Vec<_> = skins().iter().map(|i| SKINS[*i].key).collect();
+    let keys: Vec<_> = skins().iter().map(|i| skin(*i).key).collect();
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
     t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();

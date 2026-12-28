@@ -17,6 +17,7 @@ const ID_RESET: usize = 202;
 const ID_POP: usize = 203;
 const ID_PLAN: usize = 204;
 const ID_SCREEN: usize = 209;
+const HINT: &str = "Отметь одну или несколько, машины разберут их по номерам. Наведи мышь, чтобы рассмотреть.";
 const ID_SOURCE: usize = 210;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
@@ -29,7 +30,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -79,9 +80,9 @@ pub unsafe fn open(page: usize) {
 
     // --- скины ---
     page_now.set(2);
-    add(stat, "Отметь одну или несколько, машины разберут их по номерам. Наведи мышь, чтобы рассмотреть.", 0, 20, 46, 660, 20, 0, body);
+    ui.fresh = add(stat, HINT, 0, 20, 46, 660, 20, 0, body);
     super::gallery::register(hi);
-    add(w!("DriftCarGallery"), "", tab, 14, 70, 672, 440, 301, body);
+    add(w!("DriftCarGallery"), "", tab | WS_VSCROLL.0, 14, 70, 672, 440, 301, body);
 
     // --- обновления ---
     page_now.set(3);
@@ -154,6 +155,7 @@ pub unsafe fn open(page: usize) {
 
 /// Переключить вкладку.
 unsafe fn show(page: usize) {
+    if page == 2 { super::update::look_for_skins(); }
     let (tab, pages) = UI.with(|u| u.try_borrow().map(|u| (u.tab, u.pages.clone())).unwrap_or_default());
     SendMessageW(tab, TCM_SETCURSEL, WPARAM(page), LPARAM(0));
     for (h, p) in pages { if p != 9 { let _ = ShowWindow(h, if p == page { SW_SHOW } else { SW_HIDE }); } }
@@ -209,8 +211,11 @@ unsafe fn status() {
         (_, SILENT, _) => "Музыка: не слышу. Чтобы ехали и в тишине, выбери «Без звука».".into(),
         (_, v, _) => format!("Музыка: слышу, накал {v}%.{tail}"),
     };
-    let (h, upd) = UI.with(|u| u.try_borrow().map(|u| (u.status, u.upd)).unwrap_or_default());
-    for (h, s) in [(h, s), (upd, super::update::status())] {
+    let (h, upd, fresh) = UI.with(|u| u.try_borrow().map(|u| (u.status, u.upd, u.fresh)).unwrap_or_default());
+    let mut new = super::update::fresh_skins();
+    if new.chars().count() > 80 { new = new.chars().take(78).collect::<String>() + "…"; }
+    let hint = if new.is_empty() { HINT.to_string() } else { format!("Новые машины: {new}") };
+    for (h, s) in [(h, s), (upd, super::update::status()), (fresh, hint)] {
         if h.is_invalid() { return; }
         let mut b = [0u16; 256];
         let n = GetWindowTextW(h, &mut b) as usize;

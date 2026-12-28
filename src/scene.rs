@@ -1,7 +1,7 @@
 //! Сборка кадра в прозрачный слой. Перерисовываются только изменившиеся участки.
 use crate::audio::Features;
 use crate::car3d::{CarRenderer, Sprite, COLORS};
-use crate::skins::{camera, is_toon, Look, SKINS};
+use crate::skins::{camera, is_toon, skin as skin_of, Look};
 use crate::cartop::TopCar;
 use crate::fx::Fx;
 use crate::sim::{Sim, Skid};
@@ -143,12 +143,12 @@ impl Scene {
 
         // --- машины: каждая рисуется в свой спрайт, если их много — в несколько потоков ---
         let skins: Vec<usize> = (0..cars.len()).map(|i| self.skins[i % self.skins.len()]).collect();
-        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&SKINS[k].look))); } }
+        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&skin_of(k).look))); } }
         while self.slots.len() < cars.len() { self.slots.push(Slot { car: CarRenderer::new(), sprite: Sprite { size: 0, argb: vec![], shadow: vec![] }, at: IRect::EMPTY }); }
         let (tops, cam) = (&self.tops, camera(self.top_view));
         let draw = |sim: &Sim, slot: &mut Slot, skin: usize| {
-            let k = sim.scale * if cam.1 > 0.0 { 1.0 } else { SKINS[skin].size };
-            match SKINS[skin].look {
+            let k = sim.scale * if cam.1 > 0.0 { 1.0 } else { skin_of(skin).size };
+            match skin_of(skin).look {
                 Look::Toon(c) => { slot.car.cam = cam; slot.car.render(&sim.pose(f, COLORS[c].1), k, &mut slot.sprite) }
                 _ => tops.iter().find(|t| t.0 == skin).unwrap().1.render(&sim.pose(f, [0.0; 3]), k, &mut slot.sprite),
             }

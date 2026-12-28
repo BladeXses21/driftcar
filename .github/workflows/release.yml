@@ -4,6 +4,7 @@ name: release
 on:
   push:
     branches: [main]
+    paths-ignore: ['addons/**', 'tools/**', 'README.md'] # новые скины не требуют новой версии
   workflow_dispatch:
 permissions:
   contents: write

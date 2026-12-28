@@ -2,6 +2,7 @@
 //! В каждом выпуске лежат DriftCar.exe и version.txt: номер версии и SHA-256 файла.
 //! Скачиваем по HTTPS, сверяем сумму, подменяем себя и перезапускаемся.
 use super::settings::{self, SET};
+use driftcar::skins;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -14,12 +15,19 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static ASK: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
+static ADDONS: AtomicBool = AtomicBool::new(false);
+static FRESH: Mutex<String> = Mutex::new(String::new());
 static FAILS: AtomicU32 = AtomicU32::new(0);
 
 pub fn status() -> String { STATUS.lock().unwrap().clone() }
 fn say(s: &str) { *STATUS.lock().unwrap() = s.to_string(); }
 /// Кнопка «Проверить сейчас».
 pub fn check_now() { if !BUSY.load(Relaxed) { say("Проверяю…"); ASK.store(true, Relaxed); } }
+
+/// Открыли вкладку «Скины»: посмотреть, нет ли новых машин.
+pub fn look_for_skins() { if SET.auto_update.load(Relaxed) { ADDONS.store(true, Relaxed); } }
+/// Какие машины появились за этот запуск.
+pub fn fresh_skins() -> String { FRESH.lock().unwrap().clone() }
 
 /// «владелец/имя» из того, что ввели: годится и ссылка целиком.
 pub fn clean_repo(s: &str) -> Option<String> {
@@ -37,18 +45,76 @@ fn base() -> Option<String> {
     (!r.is_empty()).then(|| format!("https://github.com/{r}/releases/latest/download"))
 }
 
+fn addons_base() -> Option<String> {
+    if let Ok(t) = std::env::var("DRIFTCAR_UPDATE_TEST") { if t.starts_with("http://127.0.0.1:") { return Some(format!("{t}/addons")); } }
+    let r = settings::repo();
+    (!r.is_empty()).then(|| format!("https://raw.githubusercontent.com/{r}/main/addons"))
+}
+
+/// Уже скачанные дополнения. Вызывать до чтения настроек, чтобы выбранные машины нашлись.
+pub fn load_addons() {
+    let Some(dir) = settings::addons_dir() else { return };
+    let Ok(t) = std::fs::read_to_string(dir.join("index.txt")) else { return };
+    for a in skins::parse_addons(&t) {
+        let Ok(d) = std::fs::read(dir.join(format!("{}.png", a.key))) else { continue };
+        if sha256(&d).ok().as_deref() == Some(&a.sum) { skins::add(&a, d); }
+    }
+}
+
+/// Докачать новые машины. Программа при этом не меняется и не перезапускается.
+fn addons() -> Result<usize, String> {
+    let (Some(base), Some(dir)) = (addons_base(), settings::addons_dir()) else { return Ok(0) };
+    let t = String::from_utf8_lossy(&get(&format!("{base}/index.txt"), 128 << 10)?).into_owned();
+    let list = skins::parse_addons(&t);
+    if list.is_empty() { return Ok(0); }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (mut names, mut lost) = (vec![], None);
+    for a in &list {
+        let f = dir.join(format!("{}.png", a.key));
+        let have = std::fs::read(&f).ok().filter(|d| sha256(d).ok().as_deref() == Some(&a.sum));
+        let d = match have {
+            Some(d) => d,
+            None => {
+                let d = match get(&format!("{base}/{}.png", a.key), 4 << 20) { Ok(d) => d, Err(e) => { lost = Some(e); continue; } };
+                if sha256(&d)? != a.sum || !skins::good_png(&d) { lost = Some(format!("картинка {} повреждена", a.key)); continue; }
+                std::fs::write(&f, &d).map_err(|e| e.to_string())?;
+                d
+            }
+        };
+        if skins::add(a, d) { names.push(a.name.replace('\n', " ")); }
+    }
+    std::fs::write(dir.join("index.txt"), &t).map_err(|e| e.to_string())?;
+    if !names.is_empty() {
+        let mut f = FRESH.lock().unwrap();
+        if !f.is_empty() { f.push_str(", "); }
+        f.push_str(&names.join(", "));
+    }
+    match lost { Some(e) => Err(e), None => Ok(names.len()) }
+}
+
 pub fn spawn() {
     std::thread::spawn(|| {
         let mut next = Instant::now() + Duration::from_secs(if std::env::var_os("DRIFTCAR_UPDATE_TEST").is_some() { 3 } else { 15 });
+        let mut looked: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(300));
+            if ADDONS.swap(false, Relaxed) && looked.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                looked = Some(Instant::now());
+                if let Err(e) = addons() { settings::log(&format!("новые скины: {e}")); }
+            }
             let asked = ASK.swap(false, Relaxed);
             let due = Instant::now() >= next && SET.auto_update.load(Relaxed);
             if !asked && !due { continue; }
             next = Instant::now() + Duration::from_secs(6 * 3600);
             BUSY.store(true, Relaxed);
+            looked = Some(Instant::now());
+            let more = match addons() {
+                Ok(0) => String::new(),
+                Ok(n) => format!(" Новых скинов: {n}."),
+                Err(e) => { settings::log(&format!("новые скины: {e}")); String::new() }
+            };
             match run(asked) {
-                Ok(s) => { FAILS.store(0, Relaxed); say(&s); }
+                Ok(s) => { FAILS.store(0, Relaxed); say(&format!("{s}{more}")); }
                 Err(e) => { FAILS.fetch_add(1, Relaxed); settings::log(&format!("обновление: {e}")); say(&format!("Не получилось: {e}")); }
             }
             BUSY.store(false, Relaxed);
@@ -130,7 +196,7 @@ fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
         WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(net)?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut()).map_err(net)?;
-        if code == 404 { return Err("в репозитории пока нет выпусков, или он закрытый".into()); }
+        if code == 404 { return Err("на GitHub нет нужного файла: выпусков ещё не было, или репозиторий закрытый".into()); }
         if code != 200 { return Err(format!("GitHub ответил кодом {code}")); }
         let mut out = vec![];
         let mut b = vec![0u8; 64 << 10];

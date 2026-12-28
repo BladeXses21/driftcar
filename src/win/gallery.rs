@@ -1,17 +1,19 @@
 //! Сетка скинов с предпросмотром. Под мышью машина крутится, клик добавляет её в гараж или убирает.
 use super::{settings, tray};
-use driftcar::skins::{Art, SKINS};
-use std::cell::RefCell;
+use driftcar::skins::{count, skin, Art};
+use std::cell::{Cell, RefCell};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const COLS: i32 = 8;
 struct Tile { art: Art, drawn: bool }
 struct St { tiles: Vec<Option<Tile>>, hover: Option<usize>, turn: f32, font: HFONT, bold: HFONT }
-thread_local! { static ST: RefCell<Option<St>> = const { RefCell::new(None) }; }
+const ROWS: i32 = 4; // видно сразу, остальное прокруткой
+thread_local! { static ST: RefCell<Option<St>> = const { RefCell::new(None) }; static TOP: Cell<i32> = const { Cell::new(0) }; }
 const REST: f32 = -0.42; // под каким углом стоит машина в покое
 
 pub unsafe fn register(hi: HINSTANCE) {
@@ -19,10 +21,21 @@ pub unsafe fn register(hi: HINSTANCE) {
 }
 
 fn cell(i: usize, r: &RECT) -> RECT {
-    let (w, h) = (r.right / COLS, r.bottom / (SKINS.len() as i32 + COLS - 1).div_euclid(COLS).max(1));
-    let (x, y) = (i as i32 % COLS * w, i as i32 / COLS * h);
+    let (w, h) = (r.right / COLS, r.bottom / ROWS);
+    let (x, y) = (i as i32 % COLS * w, i as i32 / COLS * h - TOP.get());
     let g = (w / 26).max(2);
     RECT { left: x + g, top: y + g, right: x + w - g, bottom: y + h - g }
+}
+
+/// Прокрутить к положению `to` (в пикселях) и обновить полосу.
+unsafe fn scroll(h: HWND, to: i32) {
+    let mut r = RECT::default();
+    let _ = GetClientRect(h, &mut r);
+    let all = (count() as i32 + COLS - 1) / COLS * (r.bottom / ROWS);
+    TOP.set(to.clamp(0, (all - r.bottom / ROWS * ROWS).max(0)));
+    let i = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_PAGE | SIF_POS | SIF_RANGE, nMin: 0, nMax: all - 1, nPage: (r.bottom / ROWS * ROWS) as u32, nPos: TOP.get(), nTrackPos: 0 };
+    SetScrollInfo(h, SB_VERT, &i, true);
+    let _ = InvalidateRect(h, None, false);
 }
 
 unsafe fn hit(h: HWND) -> Option<usize> {
@@ -32,7 +45,7 @@ unsafe fn hit(h: HWND) -> Option<usize> {
     let _ = ScreenToClient(h, &mut p);
     let mut r = RECT::default();
     let _ = GetClientRect(h, &mut r);
-    (0..SKINS.len()).find(|i| { let c = cell(*i, &r); p.x >= c.left && p.x < c.right && p.y >= c.top && p.y < c.bottom })
+    (0..count()).find(|i| { let c = cell(*i, &r); p.x >= c.left && p.x < c.right && p.y >= c.top && p.y < c.bottom })
 }
 
 fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | g << 8 | b << 16) }
@@ -51,7 +64,8 @@ unsafe fn paint(h: HWND) {
     ST.with(|s| {
         let mut s = s.borrow_mut();
         let Some(s) = s.as_mut() else { return };
-        for i in 0..SKINS.len() {
+        s.tiles.resize_with(count().max(s.tiles.len()), || None);
+        for i in 0..count() {
             let c = cell(i, &r);
             if !RectVisible(dc, &c).as_bool() { continue; }
             let (picked, over) = (mine.iter().position(|k| *k == i), s.hover == Some(i));
@@ -88,7 +102,7 @@ unsafe fn paint(h: HWND) {
 
             SelectObject(mem, s.font);
             SetTextColor(mem, rgb(40, 44, 52));
-            let mut name: Vec<u16> = SKINS[i].name.encode_utf16().collect();
+            let mut name: Vec<u16> = skin(i).name.encode_utf16().collect();
             let mut tr = RECT { left: c.left + 1, top: c.top + room, right: c.right - 1, bottom: c.bottom - 2 };
             DrawTextW(mem, &mut name, &mut tr, DT_CENTER | DT_NOPREFIX);
 
@@ -119,12 +133,17 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
         WM_CREATE => {
             let px = GetDpiForSystem() as i32;
             let f = |size: i32, weight: i32| CreateFontW(-size * px / 96, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, w!("Segoe UI"));
-            ST.with(|s| *s.borrow_mut() = Some(St { tiles: (0..SKINS.len()).map(|_| None).collect(), hover: None, turn: 0.0, font: f(12, 400), bold: f(12, 700) }));
+            ST.with(|s| *s.borrow_mut() = Some(St { tiles: (0..count()).map(|_| None).collect(), hover: None, turn: 0.0, font: f(12, 400), bold: f(12, 700) }));
             SetTimer(h, 1, 30, None);
+            TOP.set(0);
             LRESULT(0)
         }
         WM_TIMER => {
             if !IsWindowVisible(h).as_bool() { return LRESULT(0); }
+            if ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.tiles.len() != count())) { // приехали новые машины
+                ST.with(|s| if let Some(s) = s.borrow_mut().as_mut() { s.tiles.resize_with(count(), || None) });
+                scroll(h, TOP.get());
+            }
             let now = hit(h);
             let mut r = RECT::default();
             let _ = GetClientRect(h, &mut r);
@@ -147,6 +166,21 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 settings::save();
                 tray::refresh();
                 let _ = InvalidateRect(h, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => { scroll(h, TOP.get()); LRESULT(0) }
+        WM_MOUSEWHEEL => { scroll(h, TOP.get() - (wp.0 >> 16) as i16 as i32 * GetDpiForSystem() as i32 / 96 * 110 / 120); LRESULT(0) }
+        WM_VSCROLL => {
+            let mut r = RECT::default();
+            let _ = GetClientRect(h, &mut r);
+            let mut i = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
+            let _ = GetScrollInfo(h, SB_VERT, &mut i);
+            let row = r.bottom / ROWS;
+            match SCROLLBAR_COMMAND((wp.0 & 0xffff) as i32) {
+                SB_LINEUP => scroll(h, TOP.get() - row), SB_LINEDOWN => scroll(h, TOP.get() + row),
+                SB_PAGEUP => scroll(h, TOP.get() - row * ROWS), SB_PAGEDOWN => scroll(h, TOP.get() + row * ROWS),
+                SB_THUMBTRACK | SB_THUMBPOSITION => scroll(h, i.nTrackPos), _ => {}
             }
             LRESULT(0)
         }
