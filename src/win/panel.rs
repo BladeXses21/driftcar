@@ -160,7 +160,7 @@ pub unsafe fn open(page: usize) {
     // --- дрифт-гонка ---
     page_now.set(4);
     add(stat, "Бесконечная дорога прямо по рабочему столу", 0, 20, 46, 500, 22, 0, bold);
-    add(stat, "Машина держится на месте, а дорога выезжает ей навстречу из-за края экрана. Музыка для этого не нужна.", 0, 20, 72, 650, 20, 0, body);
+    add(stat, "Машина держится на месте, а дорога выезжает ей навстречу из-за края экрана.", 0, 20, 72, 650, 20, 0, body);
     ui.race = add(btn, "Включить дрифт-гонку", tab | BS_AUTOCHECKBOX as u32, 20, 106, 220, 24, ID_RACE, body);
     add(btn, "Порулить в гонке", tab, 20, 142, 170, 30, ID_RACE_ME, body);
     add(stat, "Без руля все машины едут сами.", 0, 204, 148, 440, 20, 0, body);
@@ -171,7 +171,7 @@ pub unsafe fn open(page: usize) {
     add(stat, "Клавиши", 0, 20, 238, 200, 22, 0, bold);
     add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 264, 640, 20, 0, body);
     add(stat, "Tab: пересесть в другую машину      Esc: отпустить руль      Ctrl+Alt+D: снова за руль", 0, 20, 286, 640, 20, 0, body);
-    add(stat, "Сколько машин в гонке, выбирается во вкладке «Режимы», скорость и угол заноса во вкладке «Настройки».", 0, 20, 324, 650, 20, 0, body);
+    add(stat, "Число машин во вкладке «Режимы», скорость и угол заноса в «Настройках».", 0, 20, 324, 650, 20, 0, body);
     for (i, b, v) in rows { ui.ids.push(i); ui.bars.push(b); ui.vals.push(v); }
     ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
@@ -280,7 +280,11 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
                 ID_LAMPS => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_RACE => { SET.race.fetch_xor(true, Relaxed); settings::save(); sync(); }
-                ID_RACE_ME => { SET.race.store(true, Relaxed); SET.drive.store(true, Relaxed); settings::save(); sync(); }
+                ID_RACE_ME => { // окно убираем, чтобы не закрывало дорогу
+                    SET.race.store(true, Relaxed); settings::save(); sync();
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                    SET.drive.store(true, Relaxed);
+                }
                 ID_DRIVE => SET.drive.store(true, Relaxed),
                 ID_AUTO => { SET.auto_update.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_CHECK => { take_repo(); super::update::check_now(); status(); }

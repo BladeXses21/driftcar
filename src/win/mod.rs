@@ -201,6 +201,7 @@ pub fn run() {
 
         let (mut last, mut slow) = (Instant::now(), Instant::now() - Duration::from_secs(5));
         let (mut hidden, mut topmost) = (false, true);
+        let mut lifted = false; // окно настроек поднято над дорогой
         let started = Instant::now();
         let mut wheel = wheel::Wheel::new(hi);
         let mut idle = driftcar::audio::Cruise::new();
@@ -230,7 +231,15 @@ pub fn run() {
                 let hide = SET.paused.load(Relaxed) || fullscreen_app(&scr);
                 if hide != hidden { hidden = hide; let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); last = Instant::now(); }
                 let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                if SET.on_top.load(Relaxed) || wheel.on() { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
+                if SET.on_top.load(Relaxed) || wheel.on() {
+                    // дорога закрыла бы окно настроек, поэтому в гонке оно лежит над ней
+                    let panel = FindWindowW(w!("DriftCarPanel"), None).unwrap_or_default();
+                    let above = sim.racing && !wheel.on() && !panel.is_invalid();
+                    if !panel.is_invalid() && above != lifted { let _ = SetWindowPos(panel, if above { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, fl); }
+                    lifted = above;
+                    let _ = SetWindowPos(hwnd, if above { panel } else { HWND_TOPMOST }, 0, 0, 0, 0, fl);
+                    topmost = true;
+                }
                 else {
                     let on_desktop = ["Progman", "WorkerW"].contains(&class_of(GetForegroundWindow()).as_str());
                     if topmost && !on_desktop {
