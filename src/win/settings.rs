@@ -37,6 +37,8 @@ pub struct Settings {
     pub plan: AtomicUsize, pub auto_update: AtomicBool,
     pub skins: Mutex<Vec<usize>>, pub skins_rev: AtomicU32, // номер растёт при каждой смене скинов
     pub repo: Mutex<String>,
+    pub source: AtomicUsize, pub route: AtomicUsize,
+    pub trouble: AtomicU32, // почему не слышно микрофон: 0 всё хорошо, 1 нет доступа, 2 нет устройства
     pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
@@ -45,7 +47,7 @@ pub struct Settings {
 pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
-    skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), screen: Mutex::new(String::new()),
+    skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
     vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), heard: AtomicU32::new(SILENT),
 };
 
@@ -53,6 +55,16 @@ pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
 pub fn put(i: usize, v: u32) { SET.vals[i].store(v.clamp(SLIDERS[i].min, SLIDERS[i].max), Relaxed) }
 pub fn tune() -> Tune {
     Tune { speed: val(2), drift: val(3), weight: val(4), smoke: val(6), smoke_dens: val(7), smoke_life: val(8), fire: val(9), fire_rate: val(10) }
+}
+
+/// Под что катаются.
+pub const SOURCES: [&str; 3] = ["Под музыку на компьютере", "Под звук с микрофона", "Без звука, просто катаются"];
+pub const MIC: usize = 1;
+pub const NOTHING: usize = 2;
+/// Выбрали маршрут: слежение за курсором его бы перебивало.
+pub fn set_route(i: usize) {
+    SET.route.store(i.min(driftcar::route::MIX), Relaxed);
+    if i != driftcar::route::FREE { SET.follow.store(false, Relaxed); }
 }
 
 /// Репозиторий, из которого обновляться. Сборка на GitHub сама вшивает свой адрес.
@@ -81,6 +93,8 @@ pub fn load() {
             "color" => old_color = n.min(5),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
+            "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
+            "route" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
             "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),
             "skin" => old_skin = n,
             // настройки прошлых версий переводим в ползунки
@@ -101,6 +115,7 @@ pub fn save() {
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
     let keys: Vec<_> = skins().iter().map(|i| SKINS[*i].key).collect();
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
+    t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
     let m = SET.screen.lock().unwrap().clone();

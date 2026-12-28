@@ -5,6 +5,7 @@
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::Features;
+use crate::route::{Route, FREE, MIX};
 use crate::sim::{Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
 
@@ -26,7 +27,12 @@ pub const PLANS: [(&str, Option<Style>); 5] = [
 #[derive(Clone, Copy)]
 struct Mark { d: f32, x: f32, y: f32, phi: f32, v: f32, omega: f32, beta: f32 }
 
+/// Езда по готовому маршруту.
+struct Lane { route: Route, key: (usize, usize, usize, Style, [i32; 5]), t: f32, rate: f32, gap: f32, side: Vec<f32> }
+
 pub struct World {
+    pub route: usize, // номер в ROUTES
+    lane: Option<Lane>, mix: usize, mix_t: f32, place: usize,
     pub cars: Vec<Sim>,
     ghost: Sim,
     path: VecDeque<Mark>, dist: f32,
@@ -58,6 +64,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
+            route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed,
         }
@@ -184,6 +191,16 @@ impl World {
         let n = self.cars.len();
         let follow = cursor.is_some();
         let st = self.pick_style(dt, f, follow);
+        if self.route != FREE && !follow {
+            self.ride(dt, f, st);
+            self.was_follow = false;
+            self.separate(dt);
+            return;
+        }
+        if self.lane.take().is_some() {
+            self.fresh = true;
+            for c in &mut self.cars { c.regroup(); }
+        }
         if n == 1 {
             let c = &mut self.cars[0];
             c.track = None; c.mute = false; c.dodge = (0.0, 1.0); c.zones.clear(); c.tight = 1.0;
@@ -212,6 +229,76 @@ impl World {
         self.separate(dt);
     }
 
+    /// Маршрут: у каждой машины своё место на линии, рассчитанное по времени круга.
+    fn ride(&mut self, dt: f32, f: &Features, st: Style) {
+        let n = self.cars.len();
+        let (s, ky) = (self.cars[0].scale, self.cars[0].ky);
+        // «Меняются»: другой маршрут каждые полминуты; если экранов несколько, заодно и экран
+        if !f.silent { self.mix_t -= dt; }
+        if self.mix_t <= 0.0 {
+            self.mix_t = self.rng.r(24.0, 34.0);
+            let next = 1 + (self.rng.f() * (MIX - 1) as f32) as usize % (MIX - 1);
+            self.mix = if next == self.mix { next % (MIX - 1) + 1 } else { next };
+            self.place += 1;
+        }
+        let which = if self.route == MIX { self.mix } else { self.route.min(MIX - 1) };
+        let rects = &self.cars[0].rects;
+        let place = self.place % rects.len();
+        let r = rects[place];
+        let st = if n < 2 { Style::Solo } else { st };
+        let fits = |pad: f32| (r.x1 - r.x0).min((r.y1 - r.y0) / ky) / 2.0 > s * 3.4 + pad;
+        let st = if st == Style::Sync && !fits(self.pad(Style::Sync)) { Style::Train } else { st };
+        let key = (which, place, n, st, [r.x0 as i32, r.y0 as i32, r.x1 as i32, r.y1 as i32, (s * 10.0 + self.spacing * 1e4) as i32]);
+        let changed = self.lane.as_ref().map_or(true, |l| l.key != key);
+        if changed {
+            let pad = s * 1.35 + if st == Style::Sync { self.pad(Style::Sync) } else { 0.0 };
+            let (w, h) = ((r.x1 - r.x0 - pad * 2.0).max(s * 4.0), ((r.y1 - r.y0) / ky - pad * 2.0).max(s * 4.0));
+            let route = Route::new(which, [(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 / ky], w, h, s);
+            let gap = match st { Style::Sync => 0.0, Style::Train => route.close_gap(n, s, self.spacing), _ => route.even_gap(n, s) };
+            // начать с того места маршрута, которое ближе к первой машине
+            let c = &self.cars[0];
+            let t = (0..200).map(|i| i as f32 / 200.0 * route.period).min_by(|a, b| {
+                let d = |t: f32| { let p = route.at(t); (p.x - c.x).hypot(p.y - c.y) + s * 2.0 * (1.0 - (p.phi - c.phi).cos()) };
+                d(*a).total_cmp(&d(*b))
+            }).unwrap_or(0.0);
+            let rate = self.lane.as_ref().map_or(0.0, |l| l.rate);
+            self.lane = Some(Lane { route, key, t, rate, gap, side: vec![0.0; n] });
+        }
+        self.style = st;
+        let tn = self.cars[0].tune;
+        let want = if f.silent { 0.0 } else { tn.speed * tn.weight.powf(-0.25) * (0.52 + 0.56 * f.intensity) * (1.0 + 0.05 * f.bass) };
+        let q = self.spacing.max(0.85) * s;
+        let refs: Vec<Track> = {
+            let l = self.lane.as_mut().unwrap();
+            l.rate += (want - l.rate) * (1.0 - (-dt / 0.7).exp());
+            l.t += l.rate * dt;
+            let l = &*l;
+            // медленно едем — почти без заноса
+            let slip = tn.drift * ((l.rate - 0.35) / 0.35).clamp(0.0, 1.0);
+            (0..n).map(|k| {
+                let t = l.t - l.gap * k as f32;
+                let (p, a) = (l.route.at(t), l.route.at(t + 0.17 * l.rate));
+                let o = if st == Style::Sync { let o = formation(n, k); [o[0] * q, o[1] * q] } else { [0.0; 2] };
+                Track { x: p.x + o[0], y: p.y + o[1], phi: p.phi, v: p.v * l.rate, omega: l.route.at(t + 0.08 * l.rate).omega * l.rate, beta: (a.beta * slip).clamp(-1.36, 1.36) }
+            }).collect()
+        };
+        if changed { let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect(); self.assign(&pl); }
+        for i in 0..n {
+            let k = self.slots[i];
+            let dodge = self.dodge(i, true);
+            // перекладка: сброс газа, хлопок
+            let flip = { let l = self.lane.as_mut().unwrap(); let b = refs[k].beta; let was = l.side[i]; if b.abs() > 0.25 { l.side[i] = b.signum(); } was != 0.0 && l.side[i] != was };
+            let shot = flip && self.rng.f() < 0.6 * tn.fire_rate;
+            let c = &mut self.cars[i];
+            c.mute = false;
+            c.set_cursor(None);
+            c.track = if f.silent { None } else { Some(refs[k]) };
+            c.dodge = dodge;
+            if shot { c.pop_in(0.04, 0.9); }
+            c.step(dt, f);
+        }
+    }
+
     fn solo(&mut self, dt: f32, f: &Features) {
         let n = self.cars.len();
         // круги соседей заняты: свою дугу каждый старается выбрать в стороне
@@ -235,6 +322,7 @@ impl World {
             // те, кто уже встал в строй, держат дистанцию сами
             if j == i { continue; }
             if grouped && a.locked > 0.6 && b.locked > 0.6 {
+                if self.lane.is_some() { continue; } // на маршруте разъезд просчитан заранее
                 // в цепочке это касается только соседей: пересекая линию хвоста, головные всё равно должны разъехаться
                 let (p, q) = (self.slots[i], self.slots[j]);
                 if self.style != Style::Train || p.abs_diff(q) == 1 { continue; }

@@ -6,3 +6,4 @@ pub mod scene;
 pub mod sim;
 pub mod world;
 pub mod skins;
+pub mod route;

@@ -1,7 +1,7 @@
 //! Значок в трее и меню. Живёт в своём потоке, чтобы машинка не замирала при открытом меню.
 use super::panel;
 use super::settings::{self, SET};
-use driftcar::{skins::Art, world::PLANS};
+use driftcar::{route::ROUTES, skins::Art, world::PLANS};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -99,6 +99,12 @@ unsafe fn menu(h: HWND) {
     sep();
     item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
     item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
+    let src = SET.source.load(Relaxed);
+    let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
+    sub("Под что катаются", &v);
+    let route = SET.route.load(Relaxed);
+    let v: Vec<_> = ROUTES.iter().enumerate().map(|(i, s)| (110 + i, i == route, *s)).collect();
+    sub("Маршрут", &v);
     let cars = SET.vals[settings::CARS].load(Relaxed);
     sub("Сколько машин", &[(61, cars == 1, "1"), (62, cars == 2, "2"), (63, cars == 3, "3"), (64, cars == 4, "4"), (65, cars == 5, "5"), (66, cars == 6, "6")]);
     let plan = SET.plan.load(Relaxed);
@@ -129,8 +135,10 @@ unsafe fn menu(h: HWND) {
         4 => settings::set_autostart(!settings::autostart()),
         5 => { SET.follow.fetch_xor(true, Relaxed); }
         6 => panel::open(0),
-        8 => panel::open(1),
-        10 => { panel::open(2); super::update::check_now(); }
+        100..=109 => SET.source.store((id - 100).min(2), Relaxed),
+        110..=125 => settings::set_route(id - 110),
+        8 => panel::open(2),
+        10 => { panel::open(3); super::update::check_now(); }
         61..=66 => settings::put(settings::CARS, id as u32 - 60),
         80..=99 => *SET.screen.lock().unwrap() = if id == 80 { String::new() } else { screens.get(id - 81).map(|s| s.0.clone()).unwrap_or_default() },
         70..=79 => SET.plan.store((id - 70).min(PLANS.len() - 1), Relaxed),

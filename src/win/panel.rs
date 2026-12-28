@@ -17,6 +17,7 @@ const ID_RESET: usize = 202;
 const ID_POP: usize = 203;
 const ID_PLAN: usize = 204;
 const ID_SCREEN: usize = 209;
+const ID_SOURCE: usize = 210;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
 const ID_REPO: usize = 208;
@@ -28,7 +29,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -36,7 +37,7 @@ pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_de
 unsafe fn text(h: HWND, s: &str) { let _ = SetWindowTextW(h, &HSTRING::from(s)); }
 fn shown(i: usize, v: u32) -> String { if v == 0 { "нет".into() } else { format!("{v}{}", SLIDERS[i].unit) } }
 
-/// page: 0 настройки, 1 скины, 2 обновления
+/// page: 0 режимы, 1 настройки, 2 скины, 3 обновления
 pub unsafe fn open(page: usize) {
     let old = window();
     if !old.is_invalid() { show(page); let _ = ShowWindow(old, SW_RESTORE); let _ = SetForegroundWindow(old); return; }
@@ -70,20 +71,20 @@ pub unsafe fn open(page: usize) {
     let (stat, btn, tab) = (w!("STATIC"), w!("BUTTON"), WS_TABSTOP.0);
     let mut ui = Ui { win, fonts: vec![body, bold], ..Default::default() };
     ui.tab = add(w!("SysTabControl32"), "", tab, 12, 8, 676, 27, 300, body);
-    for (i, t) in ["Настройки", "Скины", "Обновления"].iter().enumerate() {
+    for (i, t) in ["Режимы", "Настройки", "Скины", "Обновления"].iter().enumerate() {
         let mut t: Vec<u16> = t.encode_utf16().chain([0]).collect();
         let it = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(t.as_mut_ptr()), ..Default::default() };
         SendMessageW(ui.tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&it as *const _ as isize));
     }
 
     // --- скины ---
-    page_now.set(1);
+    page_now.set(2);
     add(stat, "Отметь одну или несколько, машины разберут их по номерам. Наведи мышь, чтобы рассмотреть.", 0, 20, 46, 660, 20, 0, body);
     super::gallery::register(hi);
     add(w!("DriftCarGallery"), "", tab, 14, 70, 672, 440, 301, body);
 
     // --- обновления ---
-    page_now.set(2);
+    page_now.set(3);
     add(stat, &format!("Версия {}", super::update::VERSION), 0, 20, 52, 400, 22, 0, bold);
     ui.auto = add(btn, "Обновляться автоматически", tab | BS_AUTOCHECKBOX as u32, 20, 84, 260, 24, ID_AUTO, body);
     add(stat, "Репозиторий на GitHub (владелец/имя или ссылка):", 0, 20, 126, 400, 20, 0, body);
@@ -91,43 +92,56 @@ pub unsafe fn open(page: usize) {
     add(btn, "Проверить сейчас", tab, 20, 188, 160, 30, ID_CHECK, body);
     ui.upd = add(stat, "", 0, 20, 236, 640, 44, 0, body);
 
-    // --- настройки ---
+    let combo = |id: usize, x: i32, y: i32, w: i32| add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, x, y, w, 260, id, body);
+    let mut rows: Vec<(usize, HWND, HWND)> = vec![];
+    let mut slider = |i: usize, x: i32, y: i32| {
+        let s = &SLIDERS[i];
+        let v = SET.vals[i].load(Relaxed);
+        add(stat, s.name, 0, x, y + 5, 124, 20, 0, body);
+        let b = add(w!("msctls_trackbar32"), s.name, tab | 0x10, x + 124, y, 150, 28, 100 + i, body); // 0x10 = без делений
+        SendMessageW(b, SETRANGE, WPARAM(1), LPARAM((s.min | s.max << 16) as isize));
+        let few = s.max < 20;
+        SendMessageW(b, SETLINE, WPARAM(0), LPARAM(if few { 1 } else { 5 }));
+        SendMessageW(b, SETPAGE, WPARAM(0), LPARAM(if few { 1 } else { 20 }));
+        SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize));
+        rows.push((i, b, add(stat, &shown(i, v), 0, x + 278, y + 5, 44, 20, 0, body)));
+    };
+
+    // --- режимы ---
     page_now.set(0);
-    let cols: [(i32, &[(&str, std::ops::Range<usize>)]); 2] = [(20, &[("Езда", 0..6), ("Компания", 11..13)]), (365, &[("Дым", 6..9), ("Выхлоп", 9..11)])];
+    add(stat, "Под что катаются", 0, 20, 46, 250, 22, 0, bold);
+    ui.source = combo(ID_SOURCE, 20, 72, 290);
+    for p in settings::SOURCES { SendMessageW(ui.source, 0x143, WPARAM(0), LPARAM(HSTRING::from(p).as_ptr() as isize)); }
+    ui.status = add(stat, "", 0, 325, 68, 355, 40, 0, body);
+    add(stat, "Маршрут", 0, 20, 116, 250, 22, 0, bold);
+    super::routes::register(hi);
+    ui.routes = add(w!("DriftCarRoutes"), "", tab, 14, 142, 672, 200, 302, body);
+    add(stat, "Компания", 0, 20, 358, 250, 22, 0, bold);
+    slider(settings::CARS, 20, 384);
+    slider(settings::DIST, 20, 418);
+    add(stat, "Как катаются вместе", 0, 365, 358, 250, 22, 0, bold);
+    ui.plan = combo(ID_PLAN, 365, 386, 290);
+    for p in PLANS { SendMessageW(ui.plan, 0x143, WPARAM(0), LPARAM(HSTRING::from(p.0).as_ptr() as isize)); }
+    add(stat, "Экраны", 0, 365, 424, 60, 20, 0, body);
+    ui.screen = combo(ID_SCREEN, 425, 420, 230);
+    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 466, 200, 24, ID_FOLLOW, body);
+    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 365, 466, 200, 24, ID_TOP, body);
+
+    // --- настройки ---
+    page_now.set(1);
+    let cols: [(i32, &[(&str, std::ops::Range<usize>)]); 2] = [(20, &[("Езда", 0..6)]), (365, &[("Дым", 6..9), ("Выхлоп", 9..11)])];
     for (x, groups) in cols {
         let mut y = 46;
         for (title, range) in groups {
             add(stat, title, 0, x, y, 200, 22, 0, bold);
             y += 26;
-            for i in range.clone() {
-                let s = &SLIDERS[i];
-                let v = SET.vals[i].load(Relaxed);
-                add(stat, s.name, 0, x, y + 5, 124, 20, 0, body);
-                let b = add(w!("msctls_trackbar32"), s.name, tab | 0x10, x + 124, y, 150, 28, 100 + i, body); // 0x10 = без делений
-                SendMessageW(b, SETRANGE, WPARAM(1), LPARAM((s.min | s.max << 16) as isize));
-                let few = s.max < 20;
-                SendMessageW(b, SETLINE, WPARAM(0), LPARAM(if few { 1 } else { 5 }));
-                SendMessageW(b, SETPAGE, WPARAM(0), LPARAM(if few { 1 } else { 20 }));
-                SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize));
-                ui.ids.push(i);
-                ui.bars.push(b);
-                ui.vals.push(add(stat, &shown(i, v), 0, x + 278, y + 5, 44, 20, 0, body));
-                y += 34;
-            }
+            for i in range.clone() { slider(i, x, y); y += 34; }
             y += 10;
         }
     }
-    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 20, 404, 200, 24, ID_TOP, body);
-    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 432, 200, 24, ID_FOLLOW, body);
-    // выбор режима: стоит вровень с группой «Компания»
-    add(stat, "Как катаются вместе", 0, 365, 286, 250, 22, 0, bold);
-    ui.plan = add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, 365, 314, 290, 220, ID_PLAN, body);
-    add(stat, "Экраны", 0, 365, 361, 60, 20, 0, body);
-    ui.screen = add(w!("COMBOBOX"), "", tab | 3 | WS_VSCROLL.0, 425, 357, 230, 220, ID_SCREEN, body);
-    for p in PLANS { SendMessageW(ui.plan, 0x143, WPARAM(0), LPARAM(HSTRING::from(p.0).as_ptr() as isize)); }
-    add(btn, "Пробный выстрел", tab, 365, 420, 150, 30, ID_POP, body);
-    add(btn, "Сбросить всё", tab, 527, 420, 128, 30, ID_RESET, body);
-    ui.status = add(stat, "", 0, 20, 472, 660, 40, 0, body);
+    add(btn, "Пробный выстрел", tab, 20, 312, 150, 30, ID_POP, body);
+    add(btn, "Сбросить всё", tab, 182, 312, 128, 30, ID_RESET, body);
+    for (i, b, v) in rows { ui.ids.push(i); ui.bars.push(b); ui.vals.push(v); }
     ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
     show(page);
@@ -176,14 +190,24 @@ pub unsafe fn sync() {
     SendMessageW(follow, BM_SETCHECK, WPARAM(SET.follow.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(auto, BM_SETCHECK, WPARAM(SET.auto_update.load(Relaxed) as usize), LPARAM(0));
     fill_screens();
+    let (source, routes) = UI.with(|u| u.try_borrow().map(|u| (u.source, u.routes)).unwrap_or_default());
+    SendMessageW(source, 0x14E, WPARAM(SET.source.load(Relaxed)), LPARAM(0));
+    let _ = InvalidateRect(routes, None, false);
     SendMessageW(plan, 0x14E, WPARAM(SET.plan.load(Relaxed)), LPARAM(0));
     for (i, (b, t)) in bars { let v = SET.vals[i].load(Relaxed); SendMessageW(b, SETPOS, WPARAM(1), LPARAM(v as isize)); text(t, &shown(i, v)); }
 }
 
 unsafe fn status() {
-    let s = match SET.heard.load(Relaxed) {
-        SILENT => "Музыка: не слышу. Если она играет, значит, звук до машинки не доходит.".to_string(),
-        v => format!("Музыка: слышу, накал {v}%.{}", if SET.follow.load(Relaxed) { " Включено «Ехать за курсором», поэтому сами не катаются." } else { "" }),
+    let follow = SET.follow.load(Relaxed);
+    let tail = if follow { " Включено «Ехать за курсором», маршрут отдыхает." } else { "" };
+    let s = match (SET.source.load(Relaxed), SET.heard.load(Relaxed), SET.trouble.load(Relaxed)) {
+        (settings::NOTHING, ..) => format!("Едут всегда, звук не нужен.{tail}"),
+        (settings::MIC, _, 1) => "Windows не даёт доступ к микрофону. Разреши его: Параметры, Конфиденциальность, Микрофон.".into(),
+        (settings::MIC, _, 2) => "Микрофон не найден.".into(),
+        (settings::MIC, SILENT, _) => format!("Микрофон: тихо. Включи музыку, пой или хлопай.{tail}"),
+        (settings::MIC, v, _) => format!("Микрофон: слышу, накал {v}%.{tail}"),
+        (_, SILENT, _) => "Музыка: не слышу. Чтобы ехали и в тишине, выбери «Без звука».".into(),
+        (_, v, _) => format!("Музыка: слышу, накал {v}%.{tail}"),
     };
     let (h, upd) = UI.with(|u| u.try_borrow().map(|u| (u.status, u.upd)).unwrap_or_default());
     for (h, s) in [(h, s), (upd, super::update::status())] {
@@ -220,6 +244,10 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                     let id = if k > 0 { super::monitor_names().get(k as usize - 1).map(|s| s.0.clone()).unwrap_or_default() } else { String::new() };
                     *SET.screen.lock().unwrap() = id;
                     settings::save();
+                }
+                ID_SOURCE if wp.0 >> 16 & 0xffff == 1 => {
+                    let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
+                    if k >= 0 { SET.source.store((k as usize).min(2), Relaxed); settings::save(); status(); }
                 }
                 ID_PLAN if wp.0 >> 16 & 0xffff == 1 => {
                     let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;

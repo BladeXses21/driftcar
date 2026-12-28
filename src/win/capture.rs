@@ -1,7 +1,9 @@
-//! Захват звука, который играет в системе (WASAPI loopback).
+//! Захват звука, который играет в системе (WASAPI loopback), или звука с микрофона, если его выбрали.
+//! Микрофон открывается только в этом режиме. Звук нигде не сохраняется: из него сразу считаются громкость и удары.
 //! Слушаем сразу все включённые устройства вывода: музыка может идти не на то, что выбрано по умолчанию.
 //! Машинка реагирует на одно, самое громкое; если оно затихло, переключаемся на другое.
-use super::settings::log;
+use super::settings::{log, MIC, NOTHING, SET};
+use std::sync::atomic::Ordering::Relaxed;
 use driftcar::audio::{Analyzer, Features};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,10 +30,18 @@ pub fn spawn(out: Arc<Mutex<Features>>) {
         let mut cur = String::new();
         let mut seen: HashMap<String, (u32, u32)> = HashMap::new();
         let mut louder = 0.0f32;
+        let mut src = SET.source.load(Relaxed);
         loop {
-            if scan.elapsed() > Duration::from_secs(2) {
+            if SET.source.load(Relaxed) != src { // переключили источник: прежние захваты сами закроются
+                src = SET.source.load(Relaxed);
+                slots.lock().unwrap().clear();
+                cur.clear();
+                SET.trouble.store(0, Relaxed);
+                scan = Instant::now() - Duration::from_secs(9);
+            }
+            if src != NOTHING && scan.elapsed() > Duration::from_secs(2) {
                 scan = Instant::now();
-                match devices() {
+                match devices(src) {
                     Ok(ids) => for id in ids {
                         let mut r = running.lock().unwrap();
                         if r.get(&id).is_some_and(|t| *t > Instant::now()) { continue; }
@@ -39,13 +49,16 @@ pub fn spawn(out: Arc<Mutex<Features>>) {
                         let (slots, running) = (slots.clone(), running.clone());
                         std::thread::spawn(move || {
                             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                            if let Err(e) = session(&id, &slots) { log(&format!("{id}: {e}")); }
+                            if let Err(e) = session(&id, &slots, src) {
+                                if src == MIC { SET.trouble.store(if e.code().0 as u32 == 0x80070005 { 1 } else { 2 }, Relaxed); }
+                                log(&format!("{id}: {e}"));
+                            }
                             slots.lock().unwrap().remove(&id);
                             running.lock().unwrap().insert(id, Instant::now() + Duration::from_secs(3));
                             CoUninitialize();
                         });
                     },
-                    Err(e) => log(&format!("список устройств: {e}")),
+                    Err(e) => { if src == MIC { SET.trouble.store(2, Relaxed); } log(&format!("список устройств: {e}")) }
                 }
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -77,8 +90,14 @@ pub fn spawn(out: Arc<Mutex<Features>>) {
     });
 }
 
-unsafe fn devices() -> Result<Vec<String>> {
+unsafe fn devices(src: usize) -> Result<Vec<String>> {
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    if src == MIC { // только тот микрофон, что выбран в Windows: лишние гарнитуры не будим
+        let p = en.GetDefaultAudioEndpoint(eCapture, eConsole)?.GetId()?;
+        let id = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as _));
+        return Ok(vec![id]);
+    }
     let list = en.EnumAudioEndpoints(if test_input() { eCapture } else { eRender }, DEVICE_STATE_ACTIVE)?;
     let mut v = vec![];
     for i in 0..list.GetCount()? {
@@ -90,7 +109,7 @@ unsafe fn devices() -> Result<Vec<String>> {
 }
 
 /// Слушает одно устройство, пока оно живо. Ok = пора переоткрыть.
-unsafe fn session(id: &str, slots: &Slots) -> Result<()> {
+unsafe fn session(id: &str, slots: &Slots, src: usize) -> Result<()> {
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let dev = en.GetDevice(&HSTRING::from(id))?;
     let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
@@ -100,13 +119,14 @@ unsafe fn session(id: &str, slots: &Slots) -> Result<()> {
         let sub = std::ptr::addr_of!((*(wf as *const WAVEFORMATEXTENSIBLE)).SubFormat).read_unaligned();
         sub == SUB_PCM
     });
-    let init = client.Initialize(AUDCLNT_SHAREMODE_SHARED, if test_input() { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK }, 2_000_000, 0, wf, None);
+    let init = client.Initialize(AUDCLNT_SHAREMODE_SHARED, if src == MIC || test_input() { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK }, 2_000_000, 0, wf, None);
     CoTaskMemFree(Some(wf as _));
     init?;
     let cap: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
     log(&format!("слушаю {id}: {ch} кан., {sr} Гц, {bits} бит"));
-    let mut an = Analyzer::new(sr as f32);
+    if src == MIC { SET.trouble.store(0, Relaxed); }
+    let mut an = if src == MIC { Analyzer::microphone(sr as f32) } else { Analyzer::new(sr as f32) };
     let bytes = (bits / 8) as usize;
     let (mut fed, mut got, mut check) = (Instant::now(), Instant::now(), Instant::now());
     loop {
@@ -141,10 +161,12 @@ unsafe fn session(id: &str, slots: &Slots) -> Result<()> {
             an.push_silence(gap.as_secs_f32().min(0.2));
             fed = Instant::now() - Duration::from_millis(100);
         }
+        if SET.source.load(Relaxed) != src { break; }
         slots.lock().unwrap().insert(id.to_string(), Slot { f: an.out, level: an.level() });
         if check.elapsed() > Duration::from_secs(2) {
             check = Instant::now();
             if dev.GetState()? != DEVICE_STATE_ACTIVE { break; }
+            if src == MIC && devices(src)?.first().map(|s| s.as_str()) != Some(id) { break; } // в Windows выбрали другой микрофон
             // Данных давно нет: может, тишина, а может, захват заглох после сна или смены формата. Переоткрываем.
             if got.elapsed() > Duration::from_secs(25) { break; }
         }

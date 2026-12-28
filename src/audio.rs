@@ -38,6 +38,7 @@ pub struct Analyzer {
     slow_int: f32,
     since_drop: f32,
     quiet_t: f32,
+    mic: bool, noise: f32,
     pub out: Features,
 }
 
@@ -48,16 +49,19 @@ impl Analyzer {
             lp: [LowPass::new(140.0, sr), LowPass::new(700.0, sr), LowPass::new(3000.0, sr)],
             acc: [0.0; BANDS], acc_all: 0.0, prev_db: [-80.0; BANDS],
             fast: 0.0, reference: 0.02, flux_avg: 0.0, bass_flux_avg: 0.0, bright: 0.0,
-            since_beat: 1.0, slow_int: 0.0, since_drop: 10.0, quiet_t: 10.0,
+            since_beat: 1.0, slow_int: 0.0, since_drop: 10.0, quiet_t: 10.0, mic: false, noise: 0.004,
             out: Features { silent: true, ..Default::default() },
         }
     }
+
+    /// Для микрофона: сигнал тише, а вместо тишины шум комнаты.
+    pub fn microphone(sr: f32) -> Self { Self { mic: true, ..Self::new(sr) } }
 
     /// Средняя громкость сейчас: по ней выбирается, какое устройство слушать.
     pub fn level(&self) -> f32 { self.fast }
 
     pub fn push(&mut self, x: f32) {
-        let x = if x.is_finite() { x } else { 0.0 };
+        let x = if x.is_finite() { x } else { 0.0 } * if self.mic { 2.5 } else { 1.0 };
         let l0 = self.lp[0].run(x);
         let l1 = self.lp[1].run(x);
         let l2 = self.lp[2].run(x);
@@ -103,8 +107,15 @@ impl Analyzer {
         if rms > floor * 2.0 { self.bright += ((hi / rms).min(1.0) - self.bright) * k(1.2); }
 
         // тишина
-        if rms < 0.0012 { self.quiet_t += dt } else { self.quiet_t = 0.0 }
-        self.out.silent = self.quiet_t > 0.7;
+        let gate = if self.mic {
+            // шум комнаты: быстро находим самые тихие места, вверх сдвигаемся медленно
+            let t = if self.fast < self.noise { 0.4 } else { 12.0 };
+            self.noise += (self.fast - self.noise) * k(t);
+            self.noise = self.noise.clamp(0.0008, 0.05);
+            (self.noise * 2.6).max(0.005)
+        } else { 0.0012 };
+        if rms < gate { self.quiet_t += dt } else { self.quiet_t = 0.0 }
+        self.out.silent = self.quiet_t > if self.mic { 1.4 } else { 0.7 };
 
         // удар баса
         self.since_beat += dt;
@@ -139,5 +150,24 @@ impl Analyzer {
         self.acc = [0.0; BANDS];
         self.acc_all = 0.0;
         self.n = 0;
+    }
+}
+
+/// Катание без звука: ровный задор и редкие «удары», чтобы выхлоп иногда стрелял.
+pub struct Cruise { t: f32, next: f32, seed: u32, out: Features }
+impl Cruise {
+    pub fn new() -> Self { Cruise { t: 0.0, next: 1.5, seed: 77, out: Features::default() } }
+    pub fn step(&mut self, dt: f32) -> Features {
+        self.t += dt;
+        self.out.bass *= (-dt / 0.16).exp();
+        if self.t > self.next {
+            self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            self.next = self.t + 1.3 + (self.seed >> 16) as f32 / 65536.0 * 2.4;
+            self.out.beats = self.out.beats.wrapping_add(1);
+            self.out.bass = 0.8;
+        }
+        self.out.intensity = 0.72 + 0.14 * (self.t * 0.21).sin();
+        self.out.silent = false;
+        self.out
     }
 }

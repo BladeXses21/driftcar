@@ -2,6 +2,7 @@
 mod capture;
 mod gallery;
 mod panel;
+mod routes;
 mod settings;
 mod tray;
 mod update;
@@ -198,6 +199,7 @@ pub fn run() {
         let (mut last, mut slow) = (Instant::now(), Instant::now() - Duration::from_secs(5));
         let (mut hidden, mut topmost) = (false, true);
         let started = Instant::now();
+        let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
         let mut look = (0u32, 0.0f32, 0.0f32);
         loop {
@@ -237,6 +239,7 @@ pub fn run() {
             if hidden { std::thread::sleep(Duration::from_millis(150)); continue; }
 
             let mut f = *feats.lock().unwrap();
+            if SET.source.load(Relaxed) == settings::NOTHING { f = idle.step(last.elapsed().as_secs_f32().min(0.05)); }
             SET.heard.store(if f.silent { SILENT } else { (f.intensity * 100.0) as u32 }, Relaxed);
             // реакция на музыку: ниже 100% просто мягче, выше ещё и поднимает тихие места
             let g = val(AGGR);
@@ -256,6 +259,7 @@ pub fn run() {
             sim.set_count(SET.vals[CARS].load(Relaxed) as usize);
             sim.plan = SET.plan.load(Relaxed);
             sim.spacing = val(DIST);
+            sim.route = SET.route.load(Relaxed);
             sim.set_tune(settings::tune());
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }
             let mut cur = POINT::default();

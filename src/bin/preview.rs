@@ -1,5 +1,5 @@
 //! Проверка без Windows: кадры в PPM.
-use driftcar::{audio::*, car3d::*, scene::*, sim::*, world::*};
+use driftcar::{audio::*, car3d::*, scene::*, sim::*, world::*, route::ROUTES};
 use std::io::Write;
 fn save(path: &str, w: usize, h: usize, buf: &[u32], bg: impl Fn(usize, usize) -> [u32; 3]) {
     let mut o = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -30,6 +30,17 @@ fn main() {
             let mut o = vec![]; for p in driftcar::skins::Art::icon(0, 256) { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
             std::fs::write(&a[2], o).unwrap();
         }
+        "mic" => { // комната: шум, потом та же музыка тихо из колонок, потом хлопки
+            let d = std::fs::read(&a[2]).unwrap(); let m: Vec<f32> = d.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let vol: f32 = a[3].parse().unwrap(); let noise: f32 = a[4].parse().unwrap();
+            let mut an = Analyzer::microphone(48000.0); let mut r = Rng(3); let mut b0 = 0;
+            for i in 0..48000 * 80 { let t = i / 48000; let mut x = (r.f() - 0.5) * 3.46 * noise;
+                if (15..50).contains(&t) { x += m[i + 48000 * 15] * vol; } // 30 лёгкий, 45 хаус, 65 жёстко
+                if (60..70).contains(&t) && i % 33600 < 900 { x += (r.f() - 0.5) * 0.5 * (1.0 - (i % 33600) as f32 / 900.0); }
+                an.push(x);
+                if i % 240000 == 239999 { print!("{}s {} I={:.2} b={:.1} | ", t + 1, if an.out.silent { "тихо" } else { "звук" }, an.out.intensity, (an.out.beats - b0) as f32 / 5.0); b0 = an.out.beats; } }
+            println!();
+        }
         "audio" => { // сырой f32 mono 48k -> интенсивность раз в секунду
             let d = std::fs::read(&a[2]).unwrap(); let mut an = Analyzer::new(48000.0); let mut b0 = 0;
             for (i, c) in d.chunks_exact(4).enumerate() { an.push(f32::from_le_bytes(c.try_into().unwrap()));
@@ -39,16 +50,17 @@ fn main() {
             let d = std::fs::read(&a[2]).unwrap(); let (w, h) = (1920usize, 1040usize);
             let (plan, n, sc, top): (usize, usize, f32, bool) = (a[4].parse().unwrap(), a[5].parse().unwrap(), a[6].parse().unwrap(), a[7] == "1");
             let shots: Vec<usize> = a[8..].iter().map(|s| (s.parse::<f32>().unwrap() * 60.0) as usize).collect();
-            let mut an = Analyzer::new(48000.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(4242)); wd.set_count(n); wd.plan = plan; wd.set_tune(Tune::default());
+            let mut an = Analyzer::new(48000.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(4242)); wd.set_count(n); wd.plan = plan; wd.set_tune(Tune::default()); if let Ok(r) = std::env::var("ROUTE") { wd.route = r.parse().unwrap(); } let mut idle = Cruise::new(); let calm = std::env::var_os("CALM").is_some();
             let mut s = Scene::new(w, h); s.top_view = top; s.skins = std::env::var("SKINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![0, 1, 2, 3, 4, 5]);
             let quick = shots.is_empty(); let fol = std::env::var_os("FOLLOW").is_some();
             let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let (mut touch, mut deep, mut lock, mut out, mut fr_n, mut ms, mut mis) = (0, 0.0f32, 0.0, 0, 0, 0.0, 0); let mut last = Style::Solo; let mut spread = [0.0f32; 2];
             for (fr, q) in d.chunks_exact(3200).skip(44 * 60).take(60 * 46).enumerate() {
                 for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap())); }
                 let t = fr as f32 / 60.0; let c = if t % 16.0 < 7.0 { [600.0 + 90.0 * (t % 16.0), 300.0] } else { [1230.0, 300.0 + 60.0 * (t % 16.0 - 7.0).min(4.0)] };
-                wd.step(1.0/60.0, &an.out, fol.then_some(c));
+                let af = if calm { idle.step(1.0/60.0) } else { an.out };
+                wd.step(1.0/60.0, &af, fol.then_some(c));
                 if wd.style != last { if quick { print!("[{:.0}s {:?}] ", t, wd.style); } last = wd.style; }
-                if !quick { let t0 = std::time::Instant::now(); s.frame(&mut wd.cars, &an.out, 1.0/60.0, &mut buf, &mut dirty); ms += t0.elapsed().as_secs_f32() * 1000.0;
+                if !quick { let t0 = std::time::Instant::now(); s.frame(&mut wd.cars, &af, 1.0/60.0, &mut buf, &mut dirty); ms += t0.elapsed().as_secs_f32() * 1000.0;
                     for r in &dirty { for y in r.y0..r.y1 { let (p, q) = (y as usize*w+r.x0 as usize, y as usize*w+r.x1 as usize); shown[p..q].copy_from_slice(&buf[p..q]); } }
                     if fr % 50 == 0 && shown != buf { mis += 1; } } else { for c in &mut wd.cars { c.skids.clear(); } }
                 fr_n += 1;
@@ -62,7 +74,7 @@ fn main() {
                     if a.locked > 0.8 { spread[0] += 1.0; spread[1] += a.beta.abs(); } }
                 if shots.contains(&fr) { save(&format!("{}_{:05}.ppm", a[3], fr), w, h, &buf, bg); }
             }
-            println!("plan={plan} n={n} sc={sc}: в строю {:.0}% касаний {:.1}% (глубже всего {:.2}) у края {:.1}% угол {:.0}° {:.1} мс mis={mis}", lock / fr_n as f32 * 100.0, touch as f32 / fr_n as f32 * 100.0, deep, out as f32 / (fr_n * n) as f32 * 100.0, (spread[1]/spread[0].max(1.0)).to_degrees(), ms / fr_n as f32);
+            println!("{:<10} plan={plan} n={n} sc={sc}: в строю {:.0}% касаний {:.1}% (глубже всего {:.2}) у края {:.1}% угол {:.0}° {:.1} мс mis={mis}", ROUTES[wd.route], lock / fr_n as f32 * 100.0, touch as f32 / fr_n as f32 * 100.0, deep, out as f32 / (fr_n * n) as f32 * 100.0, (spread[1]/spread[0].max(1.0)).to_degrees(), ms / fr_n as f32);
         }
         "screens" => { // смена экранов на ходу: машины целы, на своих экранах, не в одной куче
             let d = std::fs::read(&a[2]).unwrap(); let mut an = Analyzer::new(48000.0); let mut r = Rng(5); let mut bad = 0;
