@@ -17,8 +17,10 @@ const ID_RESET: usize = 202;
 const ID_POP: usize = 203;
 const ID_PLAN: usize = 204;
 const ID_SCREEN: usize = 209;
-const HINT: &str = "Отметь одну или несколько, машины разберут их по номерам. Наведи мышь, чтобы рассмотреть.";
+const HINT: &str = "Отметь одну или несколько, машины разберут их по номерам. Цвет неона для выбранной внизу.";
 const ID_SOURCE: usize = 210;
+const ID_LAMPS: usize = 211;
+const ID_DRIVE: usize = 212;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
 const ID_REPO: usize = 208;
@@ -30,7 +32,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, lamps: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -82,7 +84,9 @@ pub unsafe fn open(page: usize) {
     page_now.set(2);
     ui.fresh = add(stat, HINT, 0, 20, 46, 660, 20, 0, body);
     super::gallery::register(hi);
-    add(w!("DriftCarGallery"), "", tab | WS_VSCROLL.0, 14, 70, 672, 440, 301, body);
+    add(w!("DriftCarGallery"), "", tab | WS_VSCROLL.0, 14, 68, 672, 400, 301, body);
+    super::neon::register(hi);
+    add(w!("DriftCarNeon"), "", tab, 14, 472, 672, 42, 303, body);
 
     // --- обновления ---
     page_now.set(3);
@@ -125,8 +129,10 @@ pub unsafe fn open(page: usize) {
     for p in PLANS { SendMessageW(ui.plan, 0x143, WPARAM(0), LPARAM(HSTRING::from(p.0).as_ptr() as isize)); }
     add(stat, "Экраны", 0, 365, 424, 60, 20, 0, body);
     ui.screen = combo(ID_SCREEN, 425, 420, 230);
-    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 466, 200, 24, ID_FOLLOW, body);
-    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 365, 466, 200, 24, ID_TOP, body);
+    ui.follow = add(btn, "Ехать за курсором", tab | BS_AUTOCHECKBOX as u32, 20, 466, 150, 24, ID_FOLLOW, body);
+    ui.lamps = add(btn, "Фары (ночной режим)", tab | BS_AUTOCHECKBOX as u32, 180, 466, 170, 24, ID_LAMPS, body);
+    ui.top = add(btn, "Поверх всех окон", tab | BS_AUTOCHECKBOX as u32, 365, 466, 145, 24, ID_TOP, body);
+    add(btn, "Порулить самому", tab, 520, 463, 160, 30, ID_DRIVE, body);
 
     // --- настройки ---
     page_now.set(1);
@@ -142,6 +148,11 @@ pub unsafe fn open(page: usize) {
     }
     add(btn, "Пробный выстрел", tab, 20, 312, 150, 30, ID_POP, body);
     add(btn, "Сбросить всё", tab, 182, 312, 128, 30, ID_RESET, body);
+    add(stat, "За рулём", 0, 20, 366, 200, 22, 0, bold);
+    add(btn, "Порулить самому", tab, 20, 394, 150, 30, ID_DRIVE, body);
+    add(stat, "или Ctrl+Alt+D. Щёлкни в другое окно, и машина снова поедет сама.", 0, 182, 400, 500, 20, 0, body);
+    add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 436, 640, 20, 0, body);
+    add(stat, "L: фары      Tab: другая машина      Esc: отпустить руль", 0, 20, 458, 640, 20, 0, body);
     for (i, b, v) in rows { ui.ids.push(i); ui.bars.push(b); ui.vals.push(v); }
     ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
@@ -192,7 +203,8 @@ pub unsafe fn sync() {
     SendMessageW(follow, BM_SETCHECK, WPARAM(SET.follow.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(auto, BM_SETCHECK, WPARAM(SET.auto_update.load(Relaxed) as usize), LPARAM(0));
     fill_screens();
-    let (source, routes) = UI.with(|u| u.try_borrow().map(|u| (u.source, u.routes)).unwrap_or_default());
+    let (source, routes, lamps) = UI.with(|u| u.try_borrow().map(|u| (u.source, u.routes, u.lamps)).unwrap_or_default());
+    SendMessageW(lamps, BM_SETCHECK, WPARAM(SET.lamps.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(source, 0x14E, WPARAM(SET.source.load(Relaxed)), LPARAM(0));
     let _ = InvalidateRect(routes, None, false);
     SendMessageW(plan, 0x14E, WPARAM(SET.plan.load(Relaxed)), LPARAM(0));
@@ -200,6 +212,9 @@ pub unsafe fn sync() {
 }
 
 unsafe fn status() {
+    // фары могли переключить с руля
+    let lamps = UI.with(|u| u.try_borrow().map(|u| u.lamps).unwrap_or_default());
+    if !lamps.is_invalid() { SendMessageW(lamps, BM_SETCHECK, WPARAM(SET.lamps.load(Relaxed) as usize), LPARAM(0)); }
     let follow = SET.follow.load(Relaxed);
     let tail = if follow { " Включено «Ехать за курсором», маршрут отдыхает." } else { "" };
     let s = match (SET.source.load(Relaxed), SET.heard.load(Relaxed), SET.trouble.load(Relaxed)) {
@@ -241,6 +256,8 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
             match wp.0 & 0xffff {
                 ID_TOP => { SET.on_top.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
+                ID_LAMPS => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); sync(); }
+                ID_DRIVE => SET.drive.store(true, Relaxed),
                 ID_AUTO => { SET.auto_update.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_CHECK => { take_repo(); super::update::check_now(); status(); }
                 ID_SCREEN if wp.0 >> 16 & 0xffff == 7 => fill_screens(), // раскрывают список

@@ -1,0 +1,86 @@
+//! «За рулём»: одной машиной управляют с клавиатуры.
+//! Клавиши приходят в крошечное невидимое окно, пока фокус у него. Щёлкнул в другую программу —
+//! фокус ушёл, руль отпущен, и печатать ничего не мешает. Чужой ввод программа не перехватывает.
+use super::settings::{self, CARS, SET};
+use driftcar::sim::Hands;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+static CAR: AtomicUsize = AtomicUsize::new(0);
+static LOST: AtomicBool = AtomicBool::new(false);
+
+pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, steer: f32, held: [bool; 4], bang: bool }
+
+unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_HOTKEY => { SET.drive.fetch_xor(true, Relaxed); LRESULT(0) }
+        WM_KEYDOWN | WM_SYSKEYDOWN => LRESULT(0), // клавиши опрашиваем сами, см. step
+        WM_KILLFOCUS => { LOST.store(true, Relaxed); LRESULT(0) }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+/// Нажата ли клавиша на этом месте клавиатуры (или её запасная стрелка).
+unsafe fn down(scan: u32, or: VIRTUAL_KEY) -> bool {
+    let k = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) as i32;
+    GetAsyncKeyState(k) < 0 || GetAsyncKeyState(or.0 as i32) < 0
+}
+
+impl Wheel {
+    pub unsafe fn new(hi: HINSTANCE) -> Wheel {
+        let cls = w!("DriftCarWheel");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: cls, ..Default::default() });
+        let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, cls, w!("DriftCar"), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
+        let _ = SetLayeredWindowAttributes(win, COLORREF(0), 1, LWA_ALPHA);
+        if RegisterHotKey(win, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44).is_err() { settings::log("Ctrl+Alt+D занято другой программой"); }
+        Wheel { win, on: false, asked: None, steer: 0.0, held: [true; 4], bang: false }
+    }
+    pub fn on(&self) -> bool { self.on }
+
+    /// Кем и как рулят в этом кадре. hidden: машины спрятаны.
+    pub unsafe fn step(&mut self, dt: f32, hidden: bool) -> Option<(usize, Hands)> {
+        let want = SET.drive.load(Relaxed) && !hidden;
+        if hidden { SET.drive.store(false, Relaxed); }
+        if want && !self.on {
+            if self.asked.is_none() {
+                self.asked = Some(Instant::now());
+                let _ = ShowWindow(self.win, SW_SHOW);
+                LOST.store(false, Relaxed);
+            }
+            let _ = SetForegroundWindow(self.win);
+            let _ = SetFocus(self.win);
+            if GetForegroundWindow() == self.win { self.on = true; self.asked = None; self.steer = 0.0; LOST.store(false, Relaxed); self.held = [true; 4]; super::tray::driving(); }
+            else if self.asked.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) { SET.drive.store(false, Relaxed); self.asked = None; settings::log("руль: Windows не отдала фокус"); }
+        }
+        if self.on && LOST.swap(false, Relaxed) && GetForegroundWindow() != self.win { SET.drive.store(false, Relaxed); }
+        if !SET.drive.load(Relaxed) {
+            if self.on || self.asked.is_some() { self.on = false; self.asked = None; let _ = ShowWindow(self.win, SW_HIDE); }
+            return None;
+        }
+        if !self.on { return None; }
+        // нажатия: Esc, Tab, F, L. Буквы по месту на клавиатуре, раскладка не важна
+        for (n, vk) in [VK_ESCAPE.0 as i32, VK_TAB.0 as i32, MapVirtualKeyW(0x21, MAPVK_VSC_TO_VK) as i32, MapVirtualKeyW(0x26, MAPVK_VSC_TO_VK) as i32].into_iter().enumerate() {
+            let q = GetAsyncKeyState(vk);
+            let fresh = !self.held[n] && (q < 0 || q & 1 != 0); // младший бит: успели нажать и отпустить между кадрами
+            self.held[n] = q < 0;
+            if !fresh { continue; }
+            match n {
+                0 => SET.drive.store(false, Relaxed),
+                1 => { let n = SET.vals[CARS].load(Relaxed).max(1) as usize; CAR.store((CAR.load(Relaxed) + 1) % n, Relaxed); }
+                2 => self.bang = true,
+                _ => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); }
+            }
+        }
+        let b = |v: bool| v as u8 as f32;
+        // клавиша не руль: поворачиваем плавно, возвращаем быстрее
+        let to = b(down(0x20, VK_RIGHT)) - b(down(0x1e, VK_LEFT));
+        let rate = if to == 0.0 || to * self.steer < 0.0 { 9.0 } else { 5.5 };
+        self.steer += (to - self.steer).clamp(-rate * dt, rate * dt);
+        Some((CAR.load(Relaxed), Hands { gas: b(down(0x11, VK_UP)), brake: b(down(0x1f, VK_DOWN)), steer: self.steer, hand: GetAsyncKeyState(VK_SPACE.0 as i32) < 0 }))
+    }
+    pub fn bang(&mut self) -> bool { std::mem::take(&mut self.bang) }
+}

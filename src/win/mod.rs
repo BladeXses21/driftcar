@@ -6,6 +6,8 @@ mod routes;
 mod settings;
 mod tray;
 mod update;
+mod neon;
+mod wheel;
 
 use driftcar::{audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
 use settings::{val, AGGR, CARS, DIST, MARKS, SET, SILENT, SIZE};
@@ -109,7 +111,7 @@ unsafe fn class_of(h: HWND) -> String { let mut b = [0u16; 64]; let n = GetClass
 unsafe fn fullscreen_app(s: &Screen) -> bool {
     let f = GetForegroundWindow();
     if f.is_invalid() || f == GetDesktopWindow() || f == GetShellWindow() { return false; }
-    if ["Progman", "WorkerW", "Shell_TrayWnd", "DriftCar", "DriftCarTray", "DriftCarPanel", "XamlExplorerHostIslandWindow"].contains(&class_of(f).as_str()) { return false; }
+    if ["Progman", "WorkerW", "Shell_TrayWnd", "DriftCar", "DriftCarTray", "DriftCarPanel", "DriftCarWheel", "XamlExplorerHostIslandWindow"].contains(&class_of(f).as_str()) { return false; }
     let style = GetWindowLongW(f, GWL_STYLE) as u32;
     if style & WS_CAPTION.0 == WS_CAPTION.0 { return false; }
     let mut r = RECT::default();
@@ -200,6 +202,7 @@ pub fn run() {
         let (mut last, mut slow) = (Instant::now(), Instant::now() - Duration::from_secs(5));
         let (mut hidden, mut topmost) = (false, true);
         let started = Instant::now();
+        let mut wheel = wheel::Wheel::new(hi);
         let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
         let mut look = (0u32, 0.0f32, 0.0f32);
@@ -227,7 +230,7 @@ pub fn run() {
                 let hide = SET.paused.load(Relaxed) || fullscreen_app(&scr);
                 if hide != hidden { hidden = hide; let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); last = Instant::now(); }
                 let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                if SET.on_top.load(Relaxed) { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
+                if SET.on_top.load(Relaxed) || wheel.on() { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
                 else {
                     let on_desktop = ["Progman", "WorkerW"].contains(&class_of(GetForegroundWindow()).as_str());
                     if topmost && !on_desktop {
@@ -237,6 +240,7 @@ pub fn run() {
                     } else if !topmost && under_desktop(hwnd) { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
                 }
             }
+            let hands = wheel.step(last.elapsed().as_secs_f32().min(0.05), hidden);
             if hidden { std::thread::sleep(Duration::from_millis(150)); continue; }
 
             let mut f = *feats.lock().unwrap();
@@ -252,6 +256,7 @@ pub fn run() {
             if changed {
                 look = now_look;
                 scene.skins = settings::skins();
+                scene.neon = scene.skins.iter().map(|k| settings::neon(*k)).collect();
                 if look.1 == 0.0 && scene.has_marks() { scene.clear(cv.buf(), &mut dirty); present(hwnd, &cv, &scr, &dirty); }
                 scene.skid_life = 13.0 * look.1;
                 scene.top_view = top_view(&scene.skins);
@@ -262,7 +267,10 @@ pub fn run() {
             sim.spacing = val(DIST);
             sim.route = SET.route.load(Relaxed);
             sim.set_tune(settings::tune());
+            scene.lamps = SET.lamps.load(Relaxed);
             if SET.test_pop.swap(false, Relaxed) { sim.pop_now(); }
+            sim.driver = hands;
+            if wheel.bang() { if let Some((k, _)) = hands { let k = k.min(sim.cars.len() - 1); sim.cars[k].bang(); } }
             let mut cur = POINT::default();
             // мышь ушла на экран, где машин нет: катаются сами
             let on = SET.follow.load(Relaxed) && GetCursorPos(&mut cur).is_ok() && scr.has(cur.x, cur.y);
@@ -270,7 +278,7 @@ pub fn run() {
             sim.peek_cursor(cursor);
 
             // тишина, машина стоит, следы исчезли: ничего не рисуем
-            if f.silent && sim.idle() && !scene.has_marks() && !changed && started.elapsed() > Duration::from_millis(700) && sim.cars.len() == shown {
+            if f.silent && sim.idle() && hands.is_none() && scene.settled() && !scene.has_marks() && !changed && started.elapsed() > Duration::from_millis(700) && sim.cars.len() == shown {
                 std::thread::sleep(Duration::from_millis(40));
                 last = Instant::now();
                 continue;

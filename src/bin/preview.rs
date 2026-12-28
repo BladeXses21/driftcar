@@ -30,6 +30,41 @@ fn main() {
             let mut o = vec![]; for p in driftcar::skins::Art::icon(0, 256) { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
             std::fs::write(&a[2], o).unwrap();
         }
+        "pops" => { // кто и когда стреляет: доля выстрелов в компании и общих залпов
+            let d = std::fs::read(&a[2]).unwrap();
+            for plan in 0..5 { for route in [0usize, 3] { let mut an = Analyzer::new(48000.0); let n = 4; let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }], 64.0, true, 99); wd.set_count(n); wd.plan = plan; wd.route = route;
+                let mut ev: Vec<(f32, usize)> = vec![]; let mut t = 0.0;
+                for q in d.chunks_exact(3200).skip(44 * 60).take(60 * 46) { for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap())); } t += 1.0/60.0;
+                    wd.step(1.0/60.0, &an.out, None); for (k, c) in wd.cars.iter_mut().enumerate() { c.skids.clear(); for f in &c.flames { if f.age < 0.0167 { ev.push((t, k)); } } } }
+                let per: Vec<usize> = (0..n).map(|k| ev.iter().filter(|e| e.1 == k).count()).collect();
+                let mut both = 0; for e in &ev { let others = (0..n).filter(|k| *k != e.1 && ev.iter().any(|o| o.1 == *k && (o.0 - e.0).abs() < 0.034)).count(); if others > 0 { both += 1; } }
+                println!("{:<22} маршрут {route}: выстрелов по машинам {per:?}, одновременных {:.0}%, залпов {}", PLANS[plan].0, both as f32 / ev.len().max(1) as f32 * 100.0, wd.salvos); } }
+        }
+        "manual" => { // сценарий езды руками: газ, повороты, ручник, задний ход; числа и кадр
+            let (w, h) = (1920usize, 1040usize); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], 64.0, true, 5); let n: usize = a[3].parse().unwrap(); wd.set_count(n);
+            let mut s = Scene::new(w, h); s.skins = vec![17, 0, 21, 9]; s.neon = vec![10, 6, 11, 4]; s.lamps = true; let mut buf = vec![0; w*h]; let mut dirty = vec![]; let mut cr = driftcar::audio::Cruise::new(); let mut path = vec![]; let mut near = 0;
+            for fr in 0..60 * 22 { let t = fr as f32 / 60.0; let mut m = Hands::default();
+                match t as u32 { 0..=1 => m.gas = 1.0, 2..=4 => { m.gas = 1.0; m.steer = 1.0 } 5 => { m.steer = -1.0; m.gas = 1.0 } 6..=7 => { m.gas = 1.0; m.steer = -1.0; m.hand = t < 6.5 } 8..=9 => m.brake = 1.0, 10 => { m.brake = 1.0; m.steer = 1.0 } 11..=13 => { m.gas = 1.0; m.steer = 0.6 } 14..=15 => {} _ => { m.gas = 1.0; m.steer = (t * 1.3).sin() } }
+                wd.driver = (t < 20.0).then_some((0, m)); let f = cr.step(1.0/60.0); wd.step(1.0/60.0, &f, None); s.frame(&mut wd.cars, &f, 1.0/60.0, &mut buf, &mut dirty);
+                let c = &wd.cars[0]; assert!(c.x.is_finite() && c.v.is_finite()); path.push([c.x, c.y]); for o in &wd.cars[1..] { if (o.x-c.x).hypot(o.y-c.y) < 64.0 * 1.2 { near += 1; } }
+                if fr % 30 == 0 { println!("{t:>4.1} газ {:.0} тормоз {:.0} руль {:+.1} ручник {} | v {:+.1} занос {:+.0}° ({:.0},{:.0}) {:?}", m.gas, m.brake, m.steer, m.hand as u8, c.v / 64.0, c.beta.to_degrees(), c.x, c.y, c.mode); }
+                if a[4..].iter().any(|x| (x.parse::<f32>().unwrap() * 60.0) as usize == fr) { save(&format!("{}_{fr:05}.ppm", a[2]), w, h, &buf, bg); } }
+            println!("впритык {near} кадров");
+        }
+        "wheel" => { // ощущение от руля без стен
+            for (name, m) in [("газ + руль", Hands { gas: 1.0, steer: 1.0, ..Default::default() }), ("руль без газа", Hands { steer: 1.0, ..Default::default() }), ("газ + руль + ручник", Hands { gas: 1.0, steer: 1.0, hand: true, ..Default::default() }), ("полруля с газом", Hands { gas: 1.0, steer: 0.5, ..Default::default() }), ("отпустил руль", Hands { gas: 1.0, ..Default::default() }), ("тормоз", Hands { brake: 1.0, ..Default::default() })] {
+                let mut c = Sim::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 90000.0, y1: 90000.0 }], 64.0, true, 5); let f = Features::default();
+                c.hands = Some(Hands { gas: 1.0, ..Default::default() }); for _ in 0..150 { c.step(1.0/60.0, &f); } if name == "отпустил руль" { c.hands = Some(Hands { gas: 1.0, steer: 1.0, ..Default::default() }); for _ in 0..90 { c.step(1.0/60.0, &f); } }
+                print!("{name:<20}"); let mut h0 = c.heading(); c.hands = Some(m); for k in 1..=150 { c.step(1.0/60.0, &f); if k % 25 == 0 { let h = c.heading(); print!(" | v{:+.1} занос{:+.0}° поворот {:.0}°/с", c.v / 64.0, c.beta.to_degrees(), ((h - h0 + 9.42477) % 6.28318 - 3.14159).to_degrees() / 25.0 * 60.0); h0 = h; } } println!(); }
+        }
+        "lights" => { // крупно: фары и весь неон на тёмном и светлом
+            let (w, h) = (1920usize, 1040usize); let dark = |x: usize, _: usize| if x < 960 { [22, 24, 32] } else { [214, 220, 228] };
+            let mut s = Scene::new(w, h); s.skins = (0..12).map(|k| [17, 3, 21, 9, 6, 20][k % 6]).collect(); s.neon = (1..13).collect(); s.lamps = true; let mut buf = vec![0; w*h]; let mut d = vec![]; let f = Features { bass: 0.3, beats: 4, ..Default::default() };
+            let mut cars: Vec<Sim> = (0..12).map(|k| { let mut c = Sim::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], 80.0, true, 5); c.x = 130.0 + 480.0 * (k % 4) as f32; c.y = 170.0 + 340.0 * (k / 4) as f32; c.phi = 0.12; c }).collect();
+            for _ in 0..60 { s.frame(&mut cars, &f, 1.0/60.0, &mut buf, &mut d); } save(&a[2], w, h, &buf, dark);
+            let t = std::time::Instant::now(); for _ in 0..200 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); } let on = t.elapsed(); s.lamps = false; s.neon = vec![0; 12]; for _ in 0..60 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); }
+            let t = std::time::Instant::now(); for _ in 0..200 { s.frame(&mut cars[..6], &f, 1.0/60.0, &mut buf, &mut d); } println!("6 машин: со светом {:.1} мс/кадр, без {:.1}", on.as_secs_f32() * 5.0, t.elapsed().as_secs_f32() * 5.0);
+        }
         "mic" => { // комната: шум, потом та же музыка тихо из колонок, потом хлопки
             let d = std::fs::read(&a[2]).unwrap(); let m: Vec<f32> = d.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
             let vol: f32 = a[3].parse().unwrap(); let noise: f32 = a[4].parse().unwrap();
@@ -52,7 +87,7 @@ fn main() {
             let shots: Vec<usize> = a[8..].iter().map(|s| (s.parse::<f32>().unwrap() * 60.0) as usize).collect();
             let mut an = Analyzer::new(48000.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: w as f32, y1: h as f32 }], sc, top, std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(4242)); wd.set_count(n); wd.plan = plan; wd.set_tune(Tune::default()); if let Ok(r) = std::env::var("ROUTE") { wd.route = r.parse().unwrap(); } let mut idle = Cruise::new(); let calm = std::env::var_os("CALM").is_some();
             let mut s = Scene::new(w, h); s.top_view = top; s.skins = std::env::var("SKINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![0, 1, 2, 3, 4, 5]);
-            let quick = shots.is_empty(); let fol = std::env::var_os("FOLLOW").is_some();
+            if std::env::var_os("LIT").is_some() { s.lamps = true; s.neon = vec![11, 6, 10, 12, 1, 9]; } let quick = shots.is_empty(); let fol = std::env::var_os("FOLLOW").is_some();
             let (mut buf, mut shown, mut dirty) = (vec![0; w*h], vec![0; w*h], vec![]); let (mut touch, mut deep, mut lock, mut out, mut fr_n, mut ms, mut mis) = (0, 0.0f32, 0.0, 0, 0, 0.0, 0); let mut last = Style::Solo; let mut spread = [0.0f32; 2];
             for (fr, q) in d.chunks_exact(3200).skip(44 * 60).take(60 * 46).enumerate() {
                 for q in q.chunks_exact(4) { an.push(f32::from_le_bytes(q.try_into().unwrap())); }

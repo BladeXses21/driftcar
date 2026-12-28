@@ -4,7 +4,8 @@ use crate::car3d::{CarRenderer, Sprite, COLORS};
 use crate::skins::{camera, is_toon, skin as skin_of, Look};
 use crate::cartop::TopCar;
 use crate::fx::Fx;
-use crate::sim::{Sim, Skid};
+use crate::glow::{Glow, Lit};
+use crate::sim::{Mode, Sim, Skid};
 
 const G: usize = 64; // тайл перерисовки
 
@@ -48,6 +49,9 @@ pub struct Scene {
     pub top_view: bool,
     pub skins: Vec<usize>, // машины берут скины по кругу
     pub skid_life: f32, // секунд, 0 = следов нет
+    glow: Glow, lamp: f32, phase: f32, bass: f32,
+    pub lamps: bool,        // фары включены
+    pub neon: Vec<usize>,   // цвет неона для каждого скина из skins
 }
 
 #[inline] pub fn over(dst: &mut u32, src: u32) {
@@ -68,10 +72,12 @@ impl Scene {
             w, h, skid: vec![0; w * h], tw, live: vec![false; tw * th], faded: vec![0.0; tw * th], cursor: 0, time: 0.0,
             gw: w.div_ceil(G), gh: h.div_ceil(G), cur: vec![false; w.div_ceil(G) * h.div_ceil(G)], prev: vec![false; w.div_ceil(G) * h.div_ceil(G)],
             slots: vec![], tops: vec![], fx: Fx::new(), top_view: true, threads: std::env::var("DRIFTCAR_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))),
-            skins: vec![0], skid_life: 13.0,
+            skins: vec![0], skid_life: 13.0, glow: Glow::new(), lamp: 0.0, phase: 0.0, bass: 0.0, lamps: false, neon: vec![],
         }
     }
 
+    /// Фары доплавно включились или выключились.
+    pub fn settled(&self) -> bool { self.lamp == self.lamps as u8 as f32 }
     pub fn has_marks(&self) -> bool { self.live.iter().any(|&l| l) }
 
     fn stamp(&mut self, s: &Skid) {
@@ -166,7 +172,21 @@ impl Scene {
             if let Some(((sl, ca), co)) = first { for ((s, c), p) in sl.iter_mut().zip(ca).zip(co) { draw(c, s, *p); } }
         });
 
+        // --- фары и неон ---
+        self.lamp = if self.lamps { (self.lamp + dt / 0.25).min(1.0) } else { (self.lamp - dt / 0.25).max(0.0) };
+        if cars.iter().any(|c| c.mode != Mode::Park) { self.phase += dt; }
+        self.bass += (f.bass - self.bass) * (1.0 - (-dt / 0.05).exp());
+        let lits: Vec<Lit> = cars.iter().zip(&skins).enumerate().map(|(i, (c, &k))| {
+            let neon = self.neon.get(i % self.skins.len()).copied().unwrap_or(0);
+            Lit {
+                size: if self.top_view { skin_of(k).size } else { 1.0 }, neon, lamp: self.lamp, power: 0.80 + 0.32 * self.bass,
+                colors: if neon > 0 { Glow::colors(neon, self.phase, f.beats) } else { vec![] },
+                mark: if c.hands.is_some() { 1.0 + c.time } else { 0.0 },
+            }
+        }).collect();
+
         let mut cur = std::mem::take(&mut self.cur);
+        for (c, l) in cars.iter().zip(&lits) { self.glow.bounds(c, l, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for s in &self.slots[..cars.len()] { mark(&mut cur, s.at.x0 as f32, s.at.y0 as f32, s.at.x1 as f32, s.at.y1 as f32); }
         for c in cars.iter() { Fx::fire_bounds(c, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         let smoke = self.fx.prepare(cars, w, h, |a, b, x, y| mark(&mut cur, a, b, x, y));
@@ -183,7 +203,7 @@ impl Scene {
         let mut order: Vec<usize> = (0..cars.len()).collect();
         order.sort_by(|a, b| cars[*a].y.total_cmp(&cars[*b].y));
         let rects: Vec<IRect> = self.slots[..cars.len()].iter().map(|s| s.at).collect();
-        let (slots, fx, skid, cars) = (&self.slots, &self.fx, &self.skid, &*cars);
+        let (slots, fx, skid, cars, glow, lits) = (&self.slots, &self.fx, &self.skid, &*cars, &self.glow, &lits);
         let (todo_r, order, rects, flashes) = (&todo, &order, &rects, &flashes);
         let compose = move |mut b: Band| {
             for gy in b.y0 as usize / G..(b.y1 as usize).div_ceil(G) { for gx in 0..gw {
@@ -196,7 +216,9 @@ impl Scene {
             }}
             for c in cars { fx.draw_glow(&mut b, c); }
             for &i in order { blit(&mut b, &slots[i], true); }
+            for (c, l) in cars.iter().zip(lits) { glow.ground(&mut b, c, l); }
             for &i in order { blit(&mut b, &slots[i], false); }
+            for (c, l) in cars.iter().zip(lits) { glow.top(&mut b, c, l); }
             let cover = |n: usize, x: i32, y: i32| { let r = rects[n]; if x < r.x0 || y < r.y0 || x >= r.x1 || y >= r.y1 { 0 } else { slots[n].sprite.argb[((y - r.y0) * (r.x1 - r.x0) + x - r.x0) as usize] >> 24 } };
             fx.draw_smoke(&mut b, smoke, rects, cover, flashes);
             for c in cars { fx.draw_fire(&mut b, c); }

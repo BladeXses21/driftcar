@@ -78,6 +78,17 @@ pub unsafe fn refresh() {
     let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
     let _ = DestroyIcon(d.hIcon);
 }
+/// Сел за руль: напомнить клавиши (один раз за запуск).
+pub unsafe fn driving() {
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TOLD.swap(true, Relaxed) { return; }
+    let Ok(h) = FindWindowW(w!("DriftCarTray"), None) else { return };
+    let mut d = nid(h);
+    d.uFlags = NIF_INFO; d.dwInfoFlags = NIIF_NONE;
+    put(&mut d.szInfoTitle, "Ты за рулём");
+    put(&mut d.szInfo, "W A S D или стрелки: езда. Пробел: ручник. F: выстрел. L: фары. Tab: другая машина. Esc: отпустить руль.");
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+}
 /// Перед выходом, чтобы в трее не остался призрак.
 pub unsafe fn remove() { if let Ok(h) = FindWindowW(w!("DriftCarTray"), None) { let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h)); } }
 
@@ -99,6 +110,8 @@ unsafe fn menu(h: HWND) {
     sep();
     item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
     item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
+    item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
+    item(m, 12, SET.drive.load(Relaxed), "Порулить самому\tCtrl+Alt+D");
     let src = SET.source.load(Relaxed);
     let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
     sub("Под что катаются", &v);
@@ -134,6 +147,8 @@ unsafe fn menu(h: HWND) {
         3 => { SET.paused.fetch_xor(true, Relaxed); }
         4 => settings::set_autostart(!settings::autostart()),
         5 => { SET.follow.fetch_xor(true, Relaxed); }
+        11 => { SET.lamps.fetch_xor(true, Relaxed); }
+        12 => { SET.drive.fetch_xor(true, Relaxed); }
         6 => panel::open(0),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),
         110..=125 => settings::set_route(id - 110),

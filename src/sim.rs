@@ -19,7 +19,7 @@ fn wrap(a: f32) -> f32 { (a + std::f32::consts::PI).rem_euclid(std::f32::consts:
 fn lag(dt: f32, tau: f32) -> f32 { 1.0 - (-dt / tau).exp() }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Mode { Park, Cruise, Feint, Drift, Recover, Chase, Eight, Track }
+pub enum Mode { Park, Cruise, Feint, Drift, Recover, Chase, Eight, Track, Manual }
 
 /// Порция дыма. Рисуется не кругом, а клочком шумовой текстуры, который растёт и рвётся.
 #[derive(Clone, Copy)]
@@ -55,11 +55,16 @@ pub struct Spark { pub x: f32, pub y: f32, pub px: f32, pub py: f32, vx: f32, vy
 /// Отрезок следа шин в экранных координатах.
 pub struct Skid { pub a: [f32; 2], pub b: [f32; 2], pub w: f32, pub strength: f32 }
 
+/// Руки на руле: газ и тормоз 0..1, руль -1..1 (плюс = вправо), ручник.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool }
+
 /// Место в строю: где быть, куда смотреть и как быстро ехать.
 #[derive(Clone, Copy, Debug)]
 pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: f32, pub beta: f32 }
 
 pub struct Sim {
+    pub hands: Option<Hands>, was_gas: f32, // ведёт человек
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
     pub zones: Vec<([f32; 2], f32)>,           // круги соседей
@@ -91,7 +96,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            hands: None, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -283,6 +288,8 @@ impl Sim {
         let drop = f.drops != self.drops; self.drops = f.drops;
         self.timer -= dt; self.in_mode += dt; self.since_pop += dt; self.dizzy -= dt; self.roam_t -= dt;
 
+        if let Some(h) = self.hands { return self.manual(dt, i, h); }
+
         // --- решения водителя ---
         if self.track.is_some() { if self.mode != Mode::Track { self.set(Mode::Track, 0.0); self.locked = 0.0; } }
         else if following { self.follow(dt, f.silent); }
@@ -317,7 +324,7 @@ impl Sim {
                     }
                 }
                 Mode::Recover => if self.fits(self.x, self.y, s * 1.7 + self.pad) || self.timer <= 0.0 { self.cruise(); },
-                Mode::Chase | Mode::Eight | Mode::Track => { self.cur = None; self.cruise(); }
+                Mode::Chase | Mode::Eight | Mode::Track | Mode::Manual => { self.cur = None; self.cruise(); }
             }
             if self.mode != Mode::Recover && !self.fits(self.x, self.y, s * if self.mode == Mode::Drift { 0.72 } else { 1.0 } + self.pad) && {
                 let r = self.home(); // едем наружу?
@@ -338,7 +345,7 @@ impl Sim {
         let mut alat = self.lateral(i) * 0.62 * tn.speed.max(1.0);
         let (mut vt, want, bt);
         match self.mode {
-            Mode::Park => { vt = 0.0; want = 0.0; bt = 0.0; }
+            Mode::Park | Mode::Manual => { vt = 0.0; want = 0.0; bt = 0.0; }
             Mode::Cruise => {
                 vt = s * (1.1 + 6.5 * i) * tn.speed;
                 if to.abs() > 0.9 { vt = vt.min(s * 3.2); }
@@ -428,6 +435,12 @@ impl Sim {
         self.yaw += torque * dt;
         self.beta = (self.beta + (self.yaw - self.omega) * dt).clamp(-1.45, 1.45);
 
+        self.body(dt, i, dv, acc, drifting, beat, drop);
+    }
+
+    /// Общее для любой езды: сдвиг, края экрана, подвеска, колёса, выхлоп.
+    fn body(&mut self, dt: f32, i: f32, dv: f32, acc: f32, drifting: bool, beat: bool, drop: bool) {
+        let s = self.scale;
         self.x += self.phi.cos() * self.v * dt;
         self.y += self.phi.sin() * self.v * dt;
         if !self.fits(self.x, self.y, s * 0.5) { // подстраховка у самого края
@@ -437,7 +450,25 @@ impl Sim {
             let into = |v: f32, a: f32, b: f32| if b - a <= m * 2.0 { (a + b) / 2.0 } else { v.clamp(a + m, b - m) };
             self.x = into(self.x, r.x0, r.x1);
             self.y = into(self.y, r.y0 / self.ky, r.y1 / self.ky);
-            if (ox, oy) != (self.x, self.y) { self.v *= 1.0 - 2.5 * dt; }
+            if self.hands.is_some() { // вдоль стены скользим, гаснет только то, что в стену
+                let th = self.phi + self.beta;
+                let (mut vx, mut vy) = (self.phi.cos() * self.v, self.phi.sin() * self.v);
+                let (hx, hy) = (ox != self.x, oy != self.y);
+                if hx { vx = 0.0; }
+                if hy { vy = 0.0; }
+                // упёрлись носом: кузов сам доворачивается вдоль стены, а из угла к середине экрана
+                let mid = [(r.x0 + r.x1) / 2.0 - self.x, (r.y0 + r.y1) / 2.0 / self.ky - self.y];
+                let half = std::f32::consts::FRAC_PI_2;
+                let to = match (hx, hy) { (true, true) => mid[1].atan2(mid[0]), (true, _) => half * if th.sin() >= 0.0 { 1.0 } else { -1.0 }, (_, true) => if th.cos() >= 0.0 { 0.0 } else { half * 2.0 }, _ => th };
+                let out = if hx { th.cos() * mid[0] } else { 0.0 } < 0.0 || if hy { th.sin() * mid[1] } else { 0.0 } < 0.0;
+                let gas = self.hands.map_or(0.0, |h| h.gas);
+                let th = if out { wrap(th + wrap(to - th).clamp(-3.4 * dt, 3.4 * dt) * gas) } else { th };
+                let (vf, vr) = (vx * th.cos() + vy * th.sin(), vy * th.cos() - vx * th.sin());
+                let v = vf.hypot(vr);
+                if vf >= 0.0 { self.v = v; self.beta = (-vr).atan2(vf); } else { self.v = -v; self.beta = vr.atan2(-vf); }
+                if v < 1.0 { self.beta = 0.0; self.v = 0.0; }
+                self.phi = wrap(th - self.beta);
+            } else if (ox, oy) != (self.x, self.y) { self.v *= 1.0 - 2.5 * dt; }
         }
 
         // --- подвеска: крен и клевок с раскачкой ---
@@ -463,6 +494,55 @@ impl Sim {
         self.pops(dt, i, beat, drop);
         if !self.ghost { self.effects(dt, i); }
     }
+
+    /// Ведёт человек. Кузов поворачивает руль, а скорость тянется за кузовом настолько, насколько держат шины:
+    /// с газом и рулём задняя ось срывается, ручник срывает её сразу.
+    fn manual(&mut self, dt: f32, i: f32, h: Hands) {
+        let (s, tn) = (self.scale, self.tune);
+        if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; self.yaw = self.omega; }
+        let mut th = self.phi + self.beta;
+        // скорость в осях машины: вперёд и вправо
+        let (mut vf, mut vr) = (self.v * self.beta.cos() / s, -self.v * self.beta.sin() / s);
+        let (old, top) = (vf, 10.5 * tn.speed);
+        if h.gas > 0.0 { vf += h.gas * if vf < 0.0 { 15.0 } else { 8.5 * (1.0 - vf / top).max(0.0) + 0.6 } * dt; }
+        if h.brake > 0.0 { vf -= h.brake * if vf > 0.15 { 15.0 } else { 6.0 * (1.0 + vf / 4.0).max(0.0) } * dt; }
+        vf -= vf * if h.hand { 0.75 } else if h.gas > 0.0 { 0.08 } else { 0.55 } * dt;
+        if h.gas == 0.0 && h.brake == 0.0 && vf.abs() < 0.12 { vf = 0.0; }
+        // руль: чем быстрее, тем шире дуга; в заносе и с ручником кузов вертится охотнее
+        let sliding = (vr.abs() / (vf.abs() + 1.0)).min(1.0) * tn.drift.min(1.2);
+        let turn = (vf / 1.35).clamp(-2.9, 2.9) / (1.0 + (vf.abs() - 5.0).max(0.0) * 0.045);
+        let want = h.steer * turn * (1.0 + 0.45 * sliding + if h.hand { 0.55 } else { 0.0 });
+        self.yaw += (want - self.yaw) * lag(dt, if h.hand { 0.13 } else { 0.17 } * tn.weight.sqrt());
+        th = wrap(th + self.yaw * dt);
+        // кузов повернулся, а машина ещё летит туда же, куда летела
+        let (sn, cs) = (self.yaw * dt).sin_cos();
+        (vf, vr) = (vf * cs + vr * sn, vr * cs - vf * sn);
+        let push = h.gas * (h.steer.abs() * 0.75 + sliding * 0.6).min(1.0) * ((vf - 3.0) / 3.0).clamp(0.0, 1.0) * tn.drift.min(1.5);
+        let grip = if h.hand { 0.9 } else { 7.5 - 5.9 * push.min(1.0) } / tn.weight.powf(0.35);
+        let lost = vr * lag(dt, 1.0 / grip);
+        vr -= lost;
+        // то, что шины погасили поперёк, отчасти возвращается вперёд: занос не съедает весь ход
+        if vf > 0.5 { vf = (vf + lost.abs() * 0.55 * h.gas).min(top * 1.05); }
+        let v = vf.hypot(vr);
+        if vf >= -0.05 { self.v = v * s; self.beta = (-vr).atan2(vf.max(0.0)); } else { self.v = -v * s; self.beta = vr.atan2(-vf); }
+        if v < 0.02 { self.beta = 0.0; self.v = 0.0; }
+        self.phi = wrap(th - self.beta);
+        self.omega = self.yaw;
+        // сброс газа на скорости: выхлоп хлопает
+        if self.was_gas > 0.5 && h.gas < 0.5 && vf > 5.0 && self.since_pop > 0.5 && self.tune.fire_rate > 0.0 {
+            self.since_pop = 0.0;
+            let p = self.rng.r(0.7, 1.05);
+            self.pops.push((0.05, p));
+            if self.rng.f() < 0.5 { self.pops.push((0.17, p * 0.8)); }
+        }
+        self.was_gas = h.gas;
+        self.mute = true;
+        let slip = self.v > 0.0 && self.beta.abs() > 0.3;
+        self.body(dt, i.max(0.35), (vf - old) * s, s * 7.0, slip, false, false);
+        self.steer += (h.steer * 0.62 - self.steer) * lag(dt, 0.05);
+        if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
+    }
+    pub fn bang(&mut self) { if self.since_pop > 0.12 { self.since_pop = 0.0; let p = self.rng.r(0.95, 1.35); self.pops.push((0.0, p)); } }
 
     fn pops(&mut self, dt: f32, i: f32, beat: bool, drop: bool) {
         if self.mute {}
@@ -600,6 +680,14 @@ impl Sim {
     /// Столкнулись на одной дуге: бросить её и уйти в сторону.
     pub fn bail(&mut self, from: [f32; 2]) {
         if self.mode == Mode::Drift && self.in_mode > 0.3 { self.cruise(); self.leave(from); }
+    }
+    /// Отпустили руль: дальше едет сама.
+    pub fn release(&mut self) {
+        self.hands = None; self.mute = false;
+        if self.v < 0.0 { self.v = -self.v; self.phi = wrap(self.phi + std::f32::consts::PI); self.beta = 0.0; self.v *= 0.2; }
+        self.beta = self.beta.clamp(-1.4, 1.4);
+        self.last_wheels = None;
+        self.regroup();
     }
     /// Уехать от толпы: цель на противоположной от неё стороне, без заноса первые мгновения.
     pub fn leave(&mut self, from: [f32; 2]) {

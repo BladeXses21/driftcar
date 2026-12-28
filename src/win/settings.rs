@@ -1,6 +1,6 @@
 //! Настройки: простой текстовый файл в %APPDATA%\DriftCar.
 use std::path::PathBuf;
-use driftcar::{sim::Tune, skins::{find as skin_id, skin}};
+use driftcar::{glow, sim::Tune, skins::{find as skin_id, skin}};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::core::w;
@@ -42,13 +42,16 @@ pub struct Settings {
     pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
+    pub lamps: AtomicBool,              // фары
+    pub drive: AtomicBool,              // человек за рулём (или просится)
+    pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
 }
 pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -75,6 +78,14 @@ pub fn repo() -> String {
 pub fn skins() -> Vec<usize> { SET.skins.lock().unwrap().clone() }
 pub fn set_skins(v: Vec<usize>) { if !v.is_empty() { *SET.skins.lock().unwrap() = v; SET.skins_rev.fetch_add(1, Relaxed); } }
 
+pub fn neon(skin: usize) -> usize { SET.neon.lock().unwrap().iter().find(|n| n.0 == skin).map_or(0, |n| n.1) }
+pub fn set_neon(skin: usize, color: usize) {
+    let mut v = SET.neon.lock().unwrap();
+    v.retain(|n| n.0 != skin);
+    if color > 0 && color < glow::NEONS.len() { v.push((skin, color)); }
+    SET.skins_rev.fetch_add(1, Relaxed);
+}
+
 fn path() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("APPDATA")?).join("DriftCar").join("settings.txt")) }
 
 /// Папка с дополнениями.
@@ -87,6 +98,10 @@ pub fn load() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
         if k == "skins" { set_skins(v.split(',').filter_map(skin_id).collect()); continue; }
+        if k == "neon" {
+            for p in v.split(',') { if let Some((s, c)) = p.split_once(':') { if let (Some(s), Some(c)) = (skin_id(s), glow::find(c)) { set_neon(s, c); } } }
+            continue;
+        }
         if k == "screen" { *SET.screen.lock().unwrap() = v.chars().take(40).collect(); continue; }
         if k == "repo" { if let Some(r) = super::update::clean_repo(v) { *SET.repo.lock().unwrap() = r; } continue; }
         let Ok(n) = v.parse::<usize>() else { continue };
@@ -94,6 +109,7 @@ pub fn load() {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
             "color" => old_color = n.min(5),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
+            "lamps" => SET.lamps.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
             "route" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
@@ -117,6 +133,9 @@ pub fn save() {
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
     let keys: Vec<_> = skins().iter().map(|i| skin(*i).key).collect();
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
+    let neon: Vec<_> = SET.neon.lock().unwrap().iter().map(|n| format!("{}:{}", skin(n.0).key, glow::key(n.1))).collect();
+    if !neon.is_empty() { t += &format!("neon={}\n", neon.join(",")); }
+    t += &format!("lamps={}\n", SET.lamps.load(Relaxed) as u8);
     t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }

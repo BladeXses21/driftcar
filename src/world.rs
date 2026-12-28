@@ -6,7 +6,7 @@
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::Features;
 use crate::route::{Route, FREE, MIX};
-use crate::sim::{Mode, Rect, Rng, Sim, Track, Tune};
+use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +30,14 @@ struct Mark { d: f32, x: f32, y: f32, phi: f32, v: f32, omega: f32, beta: f32 }
 /// Езда по готовому маршруту.
 struct Lane { route: Route, key: (usize, usize, usize, Style, [i32; 5]), t: f32, rate: f32, gap: f32, side: Vec<f32> }
 
+/// Характер выхлопа у каждой машины свой: как часто стреляет, насколько громко, любит ли очереди.
+#[derive(Clone, Copy)]
+struct Temper { eager: f32, power: f32, burst: f32, wait: f32 }
+
 pub struct World {
+    pub driver: Option<(usize, Hands)>, // какой машиной управляет человек
+    drove: Option<usize>, guest: Option<[f32; 4]>,
+    tempers: Vec<Temper>, shot: (u32, u32), calm: f32, pub salvos: u32,
     pub route: usize, // номер в ROUTES
     lane: Option<Lane>, mix: usize, mix_t: f32, place: usize,
     pub cars: Vec<Sim>,
@@ -64,7 +71,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
-            route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
+            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed,
         }
@@ -106,6 +113,7 @@ impl World {
         self.ghost.tune = t;
     }
     pub fn set_view(&mut self, scale: f32, top: bool) {
+        if self.ghost.scale == scale && (self.ghost.ky == 1.0) == top { return; } // сменили только цвет
         for c in self.cars.iter_mut().chain([&mut self.ghost]) { c.set_view(scale, top); }
         self.fresh = true;
     }
@@ -187,14 +195,81 @@ impl World {
         }
     }
 
+    /// Кадр. Машина, которой управляет человек, едет отдельно, остальные катаются без неё и её объезжают.
     pub fn step(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>) {
+        let hands = self.driver.map(|(k, h)| (k.min(self.cars.len() - 1), h));
+        let now = hands.map(|h| h.0);
+        if now != self.drove {
+            if let Some(c) = self.drove.and_then(|k| self.cars.get_mut(k)) { c.release(); }
+            self.drove = now;
+            self.fresh = true; self.lane = None;
+        }
+        let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
+        let mut c = self.cars.remove(k);
+        c.hands = Some(h);
+        c.dodge = (0.0, 1.0); c.zones.clear();
+        c.step(dt, f);
+        self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);
+        if !self.cars.is_empty() { self.rest(dt, f, cursor); }
+        self.cars.insert(k, c);
+        self.separate(dt);
+    }
+
+    /// Выстрелы. У каждой машины свой ритм, но изредка вся компания бахает разом или волной.
+    fn shots(&mut self, dt: f32, f: &Features, follow: bool) {
+        let n = self.cars.len();
+        while self.tempers.len() < n {
+            let r = &mut self.rng;
+            let t = Temper { eager: r.r(0.55, 1.45), power: r.r(0.82, 1.22), burst: r.r(0.15, 0.75), wait: r.r(0.3, 2.5) };
+            self.tempers.push(t);
+        }
+        let i = if follow { 0.45 + 0.55 * f.intensity } else { f.intensity };
+        let (beat, drop) = (f.beats != self.shot.0, f.drops != self.shot.1);
+        self.shot = (f.beats, f.drops);
+        self.calm -= dt;
+        for t in &mut self.tempers { t.wait -= dt; }
+        let rate = self.cars[0].tune.fire_rate;
+        if rate <= 0.0 || !(beat || drop) || f.silent && !follow { return; }
+        if drop || (i > 0.5 && self.calm <= 0.0 && self.rng.f() < 0.35) { // все вместе
+            self.salvos += 1;
+            self.calm = self.rng.r(9.0, 18.0) / rate.max(0.4);
+            let wave = !drop && self.style == Style::Train && self.rng.f() < 0.5;
+            let shots = if drop { 4 } else { 2 + (self.rng.f() * 2.0) as usize };
+            for k in 0..n {
+                let place = self.slots.get(k).copied().unwrap_or(k) as f32;
+                for m in 0..shots {
+                    let p = self.rng.r(1.0, 1.35) * if drop { 1.12 } else { 1.0 };
+                    let t = if wave { place * 0.10 + m as f32 * 0.55 } else { m as f32 * 0.14 };
+                    if self.cars[k].mode != Mode::Park { self.cars[k].pop_in(t, p); }
+                }
+                self.tempers[k].wait = self.rng.r(1.0, 2.6);
+            }
+            return;
+        }
+        if i < 0.44 || self.calm > 8.0 && self.rng.f() < 0.5 { return; }
+        // по одной: кто первый решился, тот и стреляет, следующая заметно позже
+        let from = (self.rng.f() * n as f32) as usize;
+        let mut at = 0.0;
+        for k in (0..n).map(|k| (k + from) % n) {
+            let t = self.tempers[k];
+            if t.wait > 0.0 || self.cars[k].mode == Mode::Park || self.rng.f() > 0.62 * t.eager * rate.min(1.6) { continue; }
+            let p = (0.62 + 0.55 * i) * t.power * self.rng.r(0.85, 1.12);
+            self.cars[k].pop_in(at, p);
+            let mut d = at;
+            for _ in 0..3 { if self.rng.f() > t.burst * (0.5 + 0.5 * i) * rate.min(1.5) { break; } d += self.rng.r(0.09, 0.15); let q = p * self.rng.r(0.6, 0.95); self.cars[k].pop_in(d, q); }
+            self.tempers[k].wait = self.rng.r(0.9, 3.2) / (t.eager * rate.max(0.3));
+            at = d + self.rng.r(0.16, 0.42);
+        }
+    }
+
+    fn rest(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>) {
         let n = self.cars.len();
         let follow = cursor.is_some();
         let st = self.pick_style(dt, f, follow);
+        if n > 1 { self.shots(dt, f, follow); } else { self.shot = (f.beats, f.drops); }
         if self.route != FREE && !follow {
             self.ride(dt, f, st);
             self.was_follow = false;
-            self.separate(dt);
             return;
         }
         if self.lane.take().is_some() {
@@ -226,7 +301,6 @@ impl World {
             self.group(dt, f, cursor, changed, from_solo);
             self.fresh = false;
         }
-        self.separate(dt);
     }
 
     /// Маршрут: у каждой машины своё место на линии, рассчитанное по времени круга.
@@ -288,13 +362,14 @@ impl World {
             let dodge = self.dodge(i, true);
             // перекладка: сброс газа, хлопок
             let flip = { let l = self.lane.as_mut().unwrap(); let b = refs[k].beta; let was = l.side[i]; if b.abs() > 0.25 { l.side[i] = b.signum(); } was != 0.0 && l.side[i] != was };
-            let shot = flip && self.rng.f() < 0.6 * tn.fire_rate;
+            let shot = flip && self.rng.f() < if n > 1 { 0.3 } else { 0.6 } * tn.fire_rate;
+            let late = if n > 1 { self.rng.r(0.0, 0.4) } else { 0.04 };
             let c = &mut self.cars[i];
-            c.mute = false;
+            c.mute = n > 1;
             c.set_cursor(None);
             c.track = if f.silent { None } else { Some(refs[k]) };
             c.dodge = dodge;
-            if shot { c.pop_in(0.04, 0.9); }
+            if shot { c.pop_in(late, 0.9); }
             c.step(dt, f);
         }
     }
@@ -309,7 +384,7 @@ impl World {
             self.cars[i].tight = (1.18 - 0.07 * n as f32).min(1.0); // чем теснее, тем меньше круги
             self.cars[i].dodge = self.dodge(i, false);
         }
-        for c in &mut self.cars { c.set_cursor(None); c.step(dt, f); }
+        for c in &mut self.cars { c.mute = true; c.set_cursor(None); c.step(dt, f); }
     }
 
     /// Кто может столкнуться в ближайшую секунду: задний притормаживает и уходит в сторону.
@@ -339,6 +414,16 @@ impl World {
             if yields { brake = brake.min(1.0 - 0.85 * sev); }
             let sev = if yields { sev } else { sev * 0.4 };
             steer -= (if side.abs() < s * 0.05 { if i > j { 1.0 } else { -1.0 } } else { side.signum() }) * sev * 2.4;
+        }
+        if let Some([x, y, vx, vy]) = self.guest { // человек едет куда хочет, уступают ему
+            let (r, rv) = ([x - a.x, y - a.y], [vx - av[0], vy - av[1]]);
+            let t = (-(r[0] * rv[0] + r[1] * rv[1]) / (rv[0] * rv[0] + rv[1] * rv[1]).max(1.0)).clamp(0.0, 1.0);
+            let sev = (1.0 - (r[0] + rv[0] * t).hypot(r[1] + rv[1] * t) / s / 2.6).max(0.0) * (1.0 - 0.4 * t);
+            if sev > 0.0 && r[0].hypot(r[1]) < s * 8.0 {
+                let side = a.phi.cos() * r[1] - a.phi.sin() * r[0];
+                if r[0] * a.phi.cos() + r[1] * a.phi.sin() > 0.0 { brake = brake.min(1.0 - 0.7 * sev); }
+                steer -= if side < 0.0 { -1.0 } else { 1.0 } * sev * 2.6;
+            }
         }
         (steer.clamp(-3.0, 3.0), brake)
     }
@@ -413,8 +498,7 @@ impl World {
         }).collect();
         if changed { let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect(); self.assign(&pl); }
 
-        // хлопки выхлопа: строем разом, паровозиком очередью от первого к последнему
-        let fired = std::mem::take(&mut self.ghost.fired);
+        self.ghost.fired.clear(); // стреляют сами машины, см. shots
         let mut fc = *f;
         if cursor.is_some() { fc.intensity = 0.45 + 0.55 * f.intensity; }
         for i in 0..n {
@@ -425,7 +509,6 @@ impl World {
             c.set_cursor(None);
             c.track = if parked { None } else { Some(refs[k]) };
             c.dodge = dodge;
-            for p in &fired { c.pop_in(if st == Style::Train { k as f32 * 0.07 } else { 0.0 }, *p); }
             c.step(dt, &if parked { Features { silent: true, ..fc } } else { fc });
         }
     }
