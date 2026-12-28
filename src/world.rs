@@ -219,7 +219,7 @@ impl World {
         }
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
-        c.hands = Some(h);
+        c.hands = Some(h); c.letgo = false;
         c.dodge = (0.0, 1.0); c.zones.clear();
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);

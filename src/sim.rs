@@ -68,6 +68,7 @@ pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: 
 }
 
 pub struct Sim {
+    pub letgo: bool, // руль уже отпустили, но машина ещё катится назад
     pub hands: Option<Hands>, was_gas: f32, feet: (f32, f32), scrape: f32, rub: (f32, f32), // ведёт человек; доворот вдоль стены
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
@@ -102,7 +103,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            hands: None, was_gas: 0.0, feet: (0.0, 0.0), scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            letgo: false, hands: None, was_gas: 0.0, feet: (0.0, 0.0), scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, bend: 0.0, turn: 0.0, pull: 0.0, near: 0.0, evade: (0.0, 1.0), bass: 0.0, shove: [0.0; 2], cap: f32::MAX, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0, enter: 0.0, careful: false,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], home_c: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -336,6 +337,7 @@ impl Sim {
         let drop = f.drops != self.drops; self.drops = f.drops;
         self.timer -= dt; self.in_mode += dt; self.since_pop += dt; self.dizzy -= dt; self.roam_t -= dt;
 
+        if self.letgo && self.v >= 0.0 { self.release(); }
         if let Some(h) = self.hands { return self.manual(dt, i, h); }
 
         // --- решения водителя ---
@@ -825,8 +827,10 @@ impl Sim {
     }
     /// Отпустили руль: дальше едет сама.
     pub fn release(&mut self) {
+        // ехала задом: сперва сама гасит задний ход, развернуть её на месте нельзя
+        if self.v < 0.0 { self.letgo = true; self.hands = Some(Hands { gas: 1.0, ..Default::default() }); return; }
+        self.letgo = false;
         self.hands = None; self.mute = false;
-        if self.v < 0.0 { self.v = -self.v; self.phi = wrap(self.phi + std::f32::consts::PI); self.beta = 0.0; self.v *= 0.2; }
         self.beta = self.beta.clamp(-1.4, 1.4);
         self.last_wheels = None;
         self.regroup();
