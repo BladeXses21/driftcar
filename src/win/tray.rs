@@ -1,7 +1,7 @@
 //! Значок в трее и меню. Живёт в своём потоке, чтобы машинка не замирала при открытом меню.
 use super::panel;
 use super::settings::{self, SET};
-use driftcar::{route::ROUTES, skins::logo, world::PLANS};
+use driftcar::skins::logo;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -90,45 +90,10 @@ unsafe fn menu(h: HWND) {
         let t = wide(s);
         let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MF_UNCHECKED }, id, PCWSTR(t.as_ptr()));
     };
-    let sub = |s: &str, items: &[(usize, bool, &str)]| {
-        let Ok(p) = CreatePopupMenu() else { return };
-        for (id, on, s) in items { item(p, *id, *on, s); }
-        let t = wide(s);
-        let _ = AppendMenuW(m, MF_POPUP, p.0 as usize, PCWSTR(t.as_ptr()));
-    };
     let sep = || { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
     item(m, 6, false, "Настройки…");
-    item(m, 8, false, "Скины…");
     sep();
-    let (drive, track) = (SET.drive.load(Relaxed), SET.track.load(Relaxed));
-    // сочетание клавиш возвращает туда, где рулили в прошлый раз
-    item(m, 12, drive && !track, if track { "Порулить самому" } else { "Порулить самому\tCtrl+Alt+D" });
-    item(m, 14, drive && track, if track { "Дрифт-трасса\tCtrl+Alt+D" } else { "Дрифт-трасса" });
-    item(m, 3, SET.paused.load(Relaxed), "Спрятать");
-    sep();
-    let src = SET.source.load(Relaxed);
-    let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
-    sub("Под что катаются", &v);
-    let route = SET.route.load(Relaxed);
-    let v: Vec<_> = ROUTES.iter().enumerate().map(|(i, s)| (110 + i, i == route, *s)).collect();
-    sub("Маршрут", &v);
-    let cars = SET.vals[settings::CARS].load(Relaxed);
-    sub("Сколько машин", &[(61, cars == 1, "1"), (62, cars == 2, "2"), (63, cars == 3, "3"), (64, cars == 4, "4"), (65, cars == 5, "5"), (66, cars == 6, "6")]);
-    let plan = SET.plan.load(Relaxed);
-    let ps: Vec<_> = PLANS.iter().enumerate().map(|(i, p)| (70 + i, i == plan, p.0)).collect();
-    if cars > 1 { sub("Как катаются", &ps); }
-    let screens = super::monitor_names();
-    if screens.len() > 1 {
-        let on = SET.screen.lock().unwrap().clone();
-        let mut v = vec![(80, !screens.iter().any(|s| s.0 == on), "Все экраны")];
-        v.extend(screens.iter().enumerate().map(|(i, s)| (81 + i, s.0 == on, s.1.as_str())));
-        sub("Где катаются", &v);
-    }
-    sep();
-    item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
-    item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
     item(m, 1, SET.on_top.load(Relaxed), "Поверх всех окон");
-    sep();
     item(m, 13, SET.discord.load(Relaxed), "Показывать в Discord");
     item(m, 4, settings::autostart(), "Запускать вместе с Windows");
     item(m, 10, false, "Проверить обновления");
@@ -142,20 +107,10 @@ unsafe fn menu(h: HWND) {
     let _ = DestroyMenu(m);
     match id {
         1 => { SET.on_top.fetch_xor(true, Relaxed); }
-        3 => { SET.paused.fetch_xor(true, Relaxed); }
         4 => settings::set_autostart(!settings::autostart()),
-        5 => { SET.follow.fetch_xor(true, Relaxed); }
-        11 => { SET.lamps.fetch_xor(true, Relaxed); }
         13 => { SET.discord.fetch_xor(true, Relaxed); }
-        12 | 14 => { let on = drive && track == (id == 14); SET.track.store(id == 14, Relaxed); SET.drive.store(!on, Relaxed); }
         6 => panel::open(panel::RIDE),
-        100..=109 => SET.source.store((id - 100).min(2), Relaxed),
-        110..=125 => settings::set_route(id - 110),
-        8 => panel::open(panel::SKINS),
         10 => { panel::open(panel::UPDATES); super::update::check_now(); }
-        61..=66 => settings::put(settings::CARS, id as u32 - 60),
-        80..=99 => *SET.screen.lock().unwrap() = if id == 80 { String::new() } else { screens.get(id - 81).map(|s| s.0.clone()).unwrap_or_default() },
-        70..=79 => SET.plan.store((id - 70).min(PLANS.len() - 1), Relaxed),
         9 => { let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h)); SET.quit.store(true, Relaxed); }
         _ => return,
     }

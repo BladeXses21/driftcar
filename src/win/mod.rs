@@ -261,7 +261,7 @@ pub fn run() {
                     scene.clear(cv.buf(), &mut dirty);
                     present(hwnd, &cv, &scr, &dirty);
                 }
-                let hide = SET.paused.load(Relaxed) || fullscreen_app(&scr);
+                let hide = fullscreen_app(&scr);
                 if hide != hidden { hidden = hide; let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); last = Instant::now(); }
                 let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 if SET.on_top.load(Relaxed) || wheel.on() { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }

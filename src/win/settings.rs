@@ -35,7 +35,7 @@ pub const ROAD: usize = 13;
 
 pub const SILENT: u32 = u32::MAX;
 pub struct Settings {
-    pub on_top: AtomicBool, pub paused: AtomicBool, pub quit: AtomicBool, pub follow: AtomicBool,
+    pub on_top: AtomicBool, pub quit: AtomicBool, pub follow: AtomicBool,
     pub plan: AtomicUsize, pub auto_update: AtomicBool,
     pub skins: Mutex<Vec<usize>>, pub skins_rev: AtomicU32, // номер растёт при каждой смене скинов
     pub repo: Mutex<String>,
@@ -53,7 +53,7 @@ pub struct Settings {
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
 }
 pub static SET: Settings = Settings {
-    on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
+    on_top: AtomicBool::new(true), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
     vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), drive: AtomicBool::new(false), track: AtomicBool::new(false), level: AtomicUsize::new(0), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
