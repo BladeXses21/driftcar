@@ -24,9 +24,12 @@ pub struct TyreTune {
     pub toy: f64,         // мышкой: цепкость задних колёс
 }
 impl TyreTune {
-    pub const BASE: TyreTune = TyreTune { grip: 8.4, rear: 0.96, power: 8.0, top: 11.5, max_steer: 36.0, steer_speed: 4.5, assist: 0.7, hold: 0.6, angle: 45.0, keep: 0.9, hand: 0.35, pull: 2.8, toy: 0.5 };
-    pub const EASY: TyreTune = TyreTune { assist: 0.9, hold: 0.9, steer_speed: 5.5, grip: 9.0, keep: 1.1, ..Self::BASE };
-    pub const HARD: TyreTune = TyreTune { assist: 0.35, hold: 0.15, steer_speed: 4.0, keep: 0.6, power: 8.5, ..Self::BASE };
+    /// Основной набор: числа владельца со страницы, 30.12.2026.
+    pub const BASE: TyreTune = TyreTune { grip: 9.0, rear: 0.96, power: 9.5, top: 18.0, max_steer: 43.0, steer_speed: 6.5, assist: 0.5, hold: 0.8, angle: 45.0, keep: 1.1, hand: 0.3, pull: 1.8, toy: 0.35 };
+    /// Заводские числа страницы, от них отсчитаны «Проще» и «Жёстче». pull и toy, как и на странице, общие для всех наборов.
+    pub const PLANT: TyreTune = TyreTune { grip: 8.4, rear: 0.96, power: 8.0, top: 11.5, max_steer: 36.0, steer_speed: 4.5, assist: 0.7, hold: 0.6, angle: 45.0, keep: 0.9, hand: 0.35, pull: Self::BASE.pull, toy: Self::BASE.toy };
+    pub const EASY: TyreTune = TyreTune { assist: 0.9, hold: 0.9, steer_speed: 5.5, grip: 9.0, keep: 1.1, ..Self::PLANT };
+    pub const HARD: TyreTune = TyreTune { assist: 0.35, hold: 0.15, steer_speed: 4.0, keep: 0.6, power: 8.5, ..Self::PLANT };
 }
 impl Default for TyreTune { fn default() -> Self { Self::BASE } }
 

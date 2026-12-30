@@ -1,4 +1,5 @@
 //! Настройки: простой текстовый файл в %APPDATA%\DriftCar.
+use driftcar::tyre::TyreTune;
 use std::path::PathBuf;
 use driftcar::{glow, sim::Tune, skins::{find as skin_id, skin}};
 use std::sync::Mutex;
@@ -45,6 +46,7 @@ pub struct Settings {
     pub look: AtomicUsize,              // тема окна: 0 как в Windows, 1 светлая, 2 тёмная
     pub lamps: AtomicBool,              // фары
     pub discord: AtomicBool, pub discord_id: Mutex<String>, // показывать статус в Discord; свой номер приложения вместо вшитого
+    pub tyre: AtomicBool, pub feel: AtomicUsize, // новое управление на шинах и его набор: 0 проще, 1 основной, 2 жёстче
     pub drive: AtomicBool,              // человек за рулём (или просится)
     pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
@@ -53,10 +55,12 @@ pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), tyre: AtomicBool::new(false), feel: AtomicUsize::new(1), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
+/// Управление под рукой. None: прежнее.
+pub fn tyre() -> Option<TyreTune> { SET.tyre.load(Relaxed).then(|| [TyreTune::EASY, TyreTune::BASE, TyreTune::HARD][SET.feel.load(Relaxed).min(2)]) }
 pub fn put(i: usize, v: u32) { SET.vals[i].store(v.clamp(SLIDERS[i].min, SLIDERS[i].max), Relaxed) }
 pub fn tune() -> Tune {
     Tune { speed: val(2), drift: val(3), weight: val(4), smoke: val(6), smoke_dens: val(7), smoke_life: val(8), fire: val(9), fire_rate: val(10) }
@@ -113,6 +117,8 @@ pub fn load() {
             "look" => SET.look.store(n.min(2), Relaxed),
             "lamps" => SET.lamps.store(n != 0, Relaxed),
             "discord" => SET.discord.store(n != 0, Relaxed),
+            "tyre" => SET.tyre.store(n != 0, Relaxed),
+            "feel" => SET.feel.store(n.min(2), Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
             "way" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
@@ -139,6 +145,7 @@ pub fn save() {
     let neon: Vec<_> = SET.neon.lock().unwrap().iter().map(|n| format!("{}:{}", skin(n.0).key, glow::key(n.1))).collect();
     if !neon.is_empty() { t += &format!("neon={}\n", neon.join(",")); }
     t += &format!("look={}\nlamps={}\ndiscord={}\n", SET.look.load(Relaxed), SET.lamps.load(Relaxed) as u8, SET.discord.load(Relaxed) as u8);
+    t += &format!("tyre={}\nfeel={}\n", SET.tyre.load(Relaxed) as u8, SET.feel.load(Relaxed));
     let d = SET.discord_id.lock().unwrap().clone();
     if !d.is_empty() { t += &format!("discord_id={d}\n"); }
     t += &format!("source={}\nway={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));

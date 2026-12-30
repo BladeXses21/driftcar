@@ -257,7 +257,17 @@ pub fn run() {
                 let now = discord::Now { cars: (0..sim.cars.len()).map(|i| s[i % s.len()]).collect(), moving: moved.is_some_and(|t| t.elapsed() < Duration::from_secs(8)), driver: driving.map(|k: usize| k.min(sim.cars.len() - 1)) };
                 discord::tell((!hidden).then_some(now));
             }
-            let hands = wheel.step(last.elapsed().as_secs_f32().min(0.05), hidden);
+            let mut hands = wheel.step(last.elapsed().as_secs_f32().min(0.05), hidden);
+            sim.tyre = settings::tyre();
+            if let Some((k, h)) = &mut hands {
+                let c = &sim.cars[(*k).min(sim.cars.len() - 1)];
+                wheel.under(sim.tyre.is_some().then(|| [scr.x + c.x as i32, scr.y + (c.y * c.ky) as i32, c.scale as i32]));
+                // тянут мышкой: газ, тормоз и руль молчат, ручник остаётся
+                if let (Some(p), true) = (wheel.hand(), sim.tyre.is_some()) {
+                    let to = [((p.x - scr.x) as f32 - c.x) / c.scale, ((p.y - scr.y) as f32 / c.ky - c.y) / c.scale];
+                    *h = driftcar::sim::Hands { hand: h.hand, drag: Some(to), ..Default::default() };
+                }
+            }
             driving = hands.map(|h| h.0);
             if hidden { std::thread::sleep(Duration::from_millis(150)); continue; }
 
