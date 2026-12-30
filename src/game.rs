@@ -106,7 +106,12 @@ impl Game {
                     let (fill, edge) = match t.mark { Mark::Ace => (0.50, 0.95), Mark::New => (0.32 + 0.38 * live, 0.90), _ => (0.10, 0.30) };
                     g.gold = Some([t.zone.off as f32, t.zone.half as f32, fill, edge]);
                 }
-                if t.mark == Mark::New && i >= t.from - 24 && i < t.from - 14 { g.arrow = Some([((i - t.from + 19) as f64 * DS) as f32, t.dir as f32]); }
+            }
+            // стрелка посередине прямой, но не дальше десятка полудлин от поворота
+            for (n, t) in self.road.turns.iter().enumerate() {
+                let gap = if n > 0 { t.from - self.road.turns[n - 1].to } else { 99 };
+                let mid = t.from - (gap / 2).min(19);
+                if t.mark == Mark::New && (i - mid).abs() <= 6 { g.arrow = Some([((i - mid) as f64 * DS) as f32, t.dir as f32]); }
             }
             let f = i as f64 * DS - FLAG;
             if self.road.base == 0 && (0.0..=1.5).contains(&f) { g.flag = Some(f as f32); }
@@ -133,6 +138,18 @@ pub struct Ribbon { segs: Vec<Seg>, skids: Vec<([f32; 2], [f32; 2], f32, f32)>, 
 /// То же, когда всё уже в 0..255.
 #[inline] fn top(d: &mut [f32; 4], c: [f32; 3], a: f32) { let a255 = a * 255.0; for k in 0..3 { d[k] = c[k] * a255 + d[k] * (1.0 - a); } d[3] = a255 + d[3] * (1.0 - a); }
 const FINE: f32 = 3.0;
+/// Изогнутая стрелка, как на дорожном знаке: прямо, плавно вбок и наконечник. up: вперёд по дороге, to: в сторону поворота.
+/// Возвращает, сколько полудлин до края: плюс внутри.
+fn arrow(up: f32, to: f32) -> f32 {
+    const HALF: f32 = 0.30; // полуширина линии
+    let (up, to) = (up + 0.1, to + 0.3);
+    let line = |x: f32, a: f32, b: f32, y: f32| HALF - (x - x.clamp(a, b)).hypot(y); // отрезок вдоль x от a до b
+    let stem = line(up, -9.0, 0.2, to + 0.9).min(up + 2.4); // нижний конец ровный
+    let bow = if up > 0.2 && to < 0.1 { HALF - ((up - 0.2).hypot(to - 0.1) - 1.0).abs() } else { -9.0 };
+    let side = line(to, 0.1, 0.7, up - 1.2);
+    let head = (to - 0.6).min(((2.15 - to) * 0.72 - (up - 1.2).abs()) * 0.81);
+    stem.max(bow).max(side).max(head)
+}
 /// У края экрана лента не обрывается, а тает.
 #[inline] fn edge(v: f32, a: f32, b: f32, soft: f32) -> f32 { let u = ((v - a).min(b - v) / soft).clamp(0.0, 1.0); u * u * (3.0 - 2.0 * u) }
 const WHITE: [f32; 3] = [0.95, 0.96, 0.96];
@@ -225,7 +242,7 @@ impl Ribbon {
                     let fade = (sides[x] * ey * (g.fade[0] + (g.fade[1] - g.fade[0]) * u) + 0.5) as u32;
                     if fade == 0 { continue; }
                     let mut src = ready.1;
-                    if plain && far > 0.7 && off.abs() > 0.12 || g.gold.is_some() && off * g.kerb < h - 0.62 {
+                    if plain && (far > 0.7 && off.abs() > 0.12 || g.gold.is_some() && off * g.kerb < h - 0.62) {
                         if fade < 256 { src = dim(src, fade); }
                         if *dst == 0 { *dst = src; } else { over(dst, src); }
                         continue;
@@ -238,12 +255,9 @@ impl Ribbon {
                         let a = 0.88 * line * on(off * g.kerb - h + 0.55) * on(far);
                         top(&mut c, if (g.at - back).rem_euclid(2.2) < 1.1 { WHITE } else { RED }, a);
                     }
-                    if let Some([from, dir]) = g.arrow { // три уголка в сторону поворота
-                        let along = (from - back).abs();
-                        if along < 1.15 { for k in -1..=1 {
-                            let o = off * dir - k as f32 * 1.15 + along - 0.5;
-                            top(&mut c, WHITE, 0.85 * line * on(0.22 - o.abs()) * on(1.1 - along));
-                        } }
+                    if let Some([from, dir]) = g.arrow {
+                        let a = on(arrow(from - back, off * dir));
+                        if a > 0.0 { top(&mut c, WHITE, 0.88 * line * a); }
                     }
                     if let Some(f) = g.flag { // стартовая клетка в два ряда
                         let f = f - back;
