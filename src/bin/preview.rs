@@ -28,7 +28,7 @@ fn main() {
             save(&a[2], w, h, &buf, bg);
         }
         "icon" => {
-            let mut o = vec![]; for p in driftcar::skins::Art::icon(0, 256) { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
+            let mut o = vec![]; for p in driftcar::skins::logo(256) { let al = (p>>24).max(1); for sh in [16,8,0] { o.push(((p>>sh&255)*255/al).min(255) as u8); } o.push((p>>24) as u8); }
             std::fs::write(&a[2], o).unwrap();
         }
         "pops" => { // кто и когда стреляет: доля выстрелов в компании и общих залпов

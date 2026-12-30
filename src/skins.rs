@@ -91,17 +91,26 @@ impl Art {
         if let Some(t) = &self.top { t.render(&pose, s, &mut self.sprite); }
         if let Some(c) = &mut self.car { c.cam = (KY, KZ); c.render(&pose, s, &mut self.sprite); }
     }
-    /// Квадратная иконка (премультиплицированный ARGB).
-    pub fn icon(skin: usize, px: usize) -> Vec<u32> {
-        let mut a = Art::new(skin);
-        a.draw(px as f32 / if is_toon(skin) { 2.05 } else { 1.95 }, if is_toon(skin) { 0.75 } else { -0.785 });
-        let s = &a.sprite;
-        let o = (s.size as i32 - px as i32) / 2;
-        let mut out = vec![0; px * px];
-        for y in 0..px as i32 { for x in 0..px as i32 {
-            let (u, v) = (x + o, y + o);
-            if u >= 0 && v >= 0 && u < s.size as i32 && v < s.size as i32 { out[(y * px as i32 + x) as usize] = s.argb[(v * s.size as i32 + u) as usize]; }
-        }}
-        out
-    }
+}
+
+/// Значок программы нужного размера (премультиплицированный ARGB). Тот же, что у файла и в Discord.
+pub fn logo(px: usize) -> Vec<u32> {
+    let mut r = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/icon.png")[..])).read_info().expect("png");
+    let mut b = vec![0; r.output_buffer_size().expect("png")];
+    r.next_frame(&mut b).expect("png");
+    let n = r.info().width as usize;
+    let k = n as f32 / px as f32;
+    // среднее по площади: каждая точка собирает все точки исходника, которые она накрывает
+    let span = |i: usize| { let (a, z) = (i as f32 * k, (i + 1) as f32 * k);
+        (a as usize..(z.ceil() as usize).min(n)).map(move |j| (j, (z.min(j as f32 + 1.0) - a.max(j as f32)).max(0.0))) };
+    (0..px * px).map(|i| {
+        let (mut c, mut w) = ([0f32; 4], 0.0);
+        for (y, wy) in span(i / px) { for (x, wx) in span(i % px) {
+            let q = &b[(y * n + x) * 4..][..4]; let v = wx * wy; w += v;
+            c[3] += q[3] as f32 * v;
+            for e in 0..3 { c[e] += q[e] as f32 * q[3] as f32 / 255.0 * v; }
+        } }
+        let u = |e: usize| (c[e] / w + 0.5) as u32;
+        u(3) << 24 | u(0) << 16 | u(1) << 8 | u(2)
+    }).collect()
 }

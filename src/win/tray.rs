@@ -1,7 +1,7 @@
 //! Значок в трее и меню. Живёт в своём потоке, чтобы машинка не замирала при открытом меню.
 use super::panel;
 use super::settings::{self, SET};
-use driftcar::{route::ROUTES, skins::Art, world::PLANS};
+use driftcar::{route::ROUTES, skins::logo, world::PLANS};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -32,8 +32,8 @@ pub fn spawn() {
 }
 
 unsafe fn icon() -> HICON {
-    let n = GetSystemMetrics(SM_CXSMICON).max(16) as usize * 2;
-    let data = Art::icon(settings::skins().first().copied().unwrap_or(0), n);
+    let n = GetSystemMetrics(SM_CXSMICON).max(16) as usize;
+    let data = logo(n);
     // CreateIconIndirect ждёт непремультиплицированный цвет
     let data: Vec<u32> = data.iter().map(|&p| { let a = p >> 24; if a == 0 { return 0; }
         let u = |s: u32| ((p >> s & 255) * 255 / a).min(255) << s; a << 24 | u(16) | u(8) | u(0) }).collect();
@@ -70,14 +70,6 @@ unsafe fn add_icon(h: HWND, hello: bool) {
     let _ = DestroyIcon(d.hIcon);
 }
 
-/// Скин сменили: обновить значок.
-pub unsafe fn refresh() {
-    let Ok(h) = FindWindowW(w!("DriftCarTray"), None) else { return };
-    let mut d = nid(h);
-    d.uFlags = NIF_ICON; d.hIcon = icon();
-    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-    let _ = DestroyIcon(d.hIcon);
-}
 /// Сел за руль: напомнить клавиши (один раз за запуск).
 pub unsafe fn driving() {
     static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -3,7 +3,7 @@
 use super::settings::{self, CARS, DIST, SET, SILENT, SLIDERS};
 use super::text::{self, F};
 use super::theme::{self, Theme};
-use super::{draw::*, gallery, icons, neon, routes, tray, update};
+use super::{draw::*, gallery, icons, neon, routes, update};
 use driftcar::{route::ROUTES, skins, world::PLANS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ struct Menu { q: R, opts: Vec<(String, String)>, on: usize, hot: usize, t0: f32 
 const OPT: f32 = 34.0;
 
 /// Что сделать после разбора события, когда состояние окна уже отпущено.
-enum Do { Tray, Close, Edit, Leave }
+enum Do { Close, Edit, Leave }
 
 struct P {
     win: HWND, edit: HWND, cv: Canvas, w: f32, h: f32, th: &'static Theme,
@@ -510,7 +510,7 @@ impl P {
         let th = self.th;
         let zone = r(0.0, 0.0, SIDE - 1.0, self.h);
         if !self.cv.sees(&zone) { return; }
-        self.badge.draw(&mut self.cv, 36.0, 38.0, 46.0);
+        self.badge.draw(&mut self.cv, 36.0, 38.0, 40.0);
         text::put(&mut self.cv, F::Strong, "DriftCar", &r(68.0, 19.0, 120.0, 20.0), 0.0, th.text);
         text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(68.0, 38.0, 130.0, 18.0), 0.0, th.dim);
         let look = self.look();
@@ -1027,7 +1027,6 @@ impl P {
                 if !v.contains(&i) { neon::WHO.store(i, Relaxed); }
                 match v.iter().position(|k| *k == i) { Some(p) if v.len() > 1 => { v.remove(p); } Some(_) => {} None => v.push(i) }
                 settings::set_skins(v);
-                out.push(Do::Tray);
             }
             Id::Slider(_) | Id::Status | Id::Upd | Id::Bar => return out,
         }
@@ -1154,7 +1153,6 @@ impl P {
 unsafe fn run(h: HWND, v: Option<Vec<Do>>) {
     for d in v.unwrap_or_default() {
         match d {
-            Do::Tray => tray::refresh(),
             Do::Close => { let _ = DestroyWindow(h); return; }
             Do::Leave => leave_edit(),
             Do::Edit => {

@@ -75,14 +75,13 @@ impl Gallery {
         }
     }
 }
-/// Небольшая картинка первой выбранной машины для боковой панели.
-pub struct Badge { rev: u32, n: i32, argb: Vec<u32> }
+/// Значок программы для боковой панели.
+pub struct Badge { n: i32, argb: Vec<u32> }
 impl Badge {
-    pub const fn new() -> Badge { Badge { rev: 0, n: 0, argb: vec![] } }
+    pub const fn new() -> Badge { Badge { n: 0, argb: vec![] } }
     pub fn draw(&mut self, cv: &mut Canvas, x: f32, y: f32, size: f32) {
-        let rev = settings::SET.skins_rev.load(std::sync::atomic::Ordering::Relaxed);
         let n = (size * cv.k) as i32 / 2 * 2;
-        if self.rev != rev || self.n != n { self.rev = rev; self.n = n; self.argb = Art::icon(settings::skins().first().copied().unwrap_or(0), n as usize); }
+        if self.n != n { self.n = n; self.argb = driftcar::skins::logo(n as usize); }
         cv.image(x, y, n, &self.argb, 1.0);
     }
 }
