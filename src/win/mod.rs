@@ -1,5 +1,6 @@
 //! Прозрачное окно на весь рабочий стол, которое пропускает клики насквозь.
 mod capture;
+mod clock;
 mod discord;
 mod draw;
 mod gallery;
@@ -178,6 +179,7 @@ pub fn run() {
         timeBeginPeriod(1);
         update::load_addons();
         settings::load();
+        clock::load();
 
         let feats = Arc::new(Mutex::new(Features { silent: true, ..Default::default() }));
         capture::spawn(feats.clone());
@@ -304,6 +306,7 @@ pub fn run() {
             // Держим около 60 кадров, попадая в обновление экрана.
             let _ = DwmFlush();
             while last.elapsed() < Duration::from_micros(12_500) { std::thread::sleep(Duration::from_millis(1)); }
+            if sim.cars.iter().any(|c| c.v > c.scale * 0.3) { clock::add(last.elapsed().as_micros().min(500_000) as u64); }
             let dt = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
             shown = sim.cars.len();
@@ -311,6 +314,7 @@ pub fn run() {
             scene.frame(&mut sim.cars, &f, dt, cv.buf(), &mut dirty);
             present(hwnd, &cv, &scr, &dirty);
         }
+        clock::save();
         tray::remove();
         let _ = DestroyWindow(hwnd);
     }

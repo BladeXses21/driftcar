@@ -3,7 +3,7 @@
 use super::settings::{self, CARS, DIST, SET, SILENT, SLIDERS};
 use super::text::{self, F};
 use super::theme::{self, Theme};
-use super::{draw::*, gallery, icons, neon, routes, update};
+use super::{clock, draw::*, gallery, icons, neon, routes, update};
 use driftcar::{route::ROUTES, skins, world::PLANS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ const SIZE_W: f32 = 924.0;
 const SIZE_H: f32 = 624.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Discord, Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
+enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Discord, Time(usize), Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
 
 struct Item { id: Id, q: R, g: usize, fix: bool }
 enum Deco { Card(R), Sep(f32, f32, f32), Text(F, String, R, f32, bool), Key(R, String), Seg(R, usize, Id) }
@@ -58,7 +58,7 @@ struct P {
     hover: Option<Id>, press: Option<Id>, focus: Option<Id>, keys: bool, mouse: (f32, f32), grab: f32, tracking: bool, still: bool,
     anims: HashMap<(Id, u8), Anim>, start: Instant, t: f32, last: f32, page_t0: f32,
     moved: Option<R>, dirty: Vec<R>, hot: Vec<R>, live: Vec<R>, cur: R, tick: u32, active: bool,
-    status: String, upd: String, fresh: String, repo: String, repo_bad: bool, editing: bool, seen: Vec<u32>, screens: Vec<(String, String)>,
+    times: [String; 2], status: String, upd: String, fresh: String, repo: String, repo_bad: bool, editing: bool, seen: Vec<u32>, screens: Vec<(String, String)>,
     menu: Option<Menu>, undo: Option<Vec<u32>>, gal: gallery::Gallery, mini: routes::Mini, lap: gallery::Lap, turn: f32, level: f32,
 }
 thread_local! {
@@ -116,7 +116,7 @@ pub unsafe fn open(page: usize) {
         hover: None, press: None, focus: None, keys: false, mouse: (-1.0, -1.0), grab: 0.0, tracking: false, still: !moves(),
         anims: HashMap::new(), start: Instant::now(), t: 0.0, last: 0.0, page_t0: -9.0,
         moved: None, dirty: vec![], hot: vec![], live: vec![], cur: R::default(), tick: 0, active: true,
-        status: String::new(), upd: String::new(), fresh: String::new(), repo: settings::repo(), repo_bad: false, editing: false, seen: vec![], screens: super::monitor_names(),
+        times: [clock::session(), clock::total()], status: String::new(), upd: String::new(), fresh: String::new(), repo: settings::repo(), repo_bad: false, editing: false, seen: vec![], screens: super::monitor_names(),
         menu: None, undo: None, gal: GAL.take(), mini: Default::default(), lap: Default::default(), turn: 0.0, level: 0.0,
     };
     if page == SKINS { update::look_for_skins(); }
@@ -257,6 +257,8 @@ impl P {
     /// Четыре раза в секунду: что изменилось само.
     fn check(&mut self) {
         let (s, u, f) = (self.status.clone(), self.upd.clone(), self.fresh.clone());
+        let times = [clock::session(), clock::total()];
+        for i in 0..2 { if times[i] != self.times[i] { self.times[i] = times[i].clone(); self.mark(Some(Id::Time(i))); } }
         self.words();
         if s != self.status { self.mark(Some(Id::Status)); }
         if u != self.upd && self.page == UPDATES { self.layout(); self.all(); }
@@ -433,6 +435,14 @@ impl P {
             }
             6 => {
                 b.y -= 20.0;
+                b.head("Сколько накатали");
+                b.open();
+                for (i, (n, t)) in [("За эту сессию", "С запуска программы"), ("За всё время", "Считается, только пока машины едут по экрану")].into_iter().enumerate() {
+                    let q = b.row(54.0);
+                    b.label(q, n, t, 220.0);
+                    b.items.push(Item { id: Id::Time(i), q: r(q.right() - 216.0, q.cy() - 12.0, 200.0, 24.0), g: 99, fix: false });
+                }
+                b.close();
                 b.head("Discord");
                 b.open();
                 b.toggle(Id::Discord, "Показывать в Discord", "Друзья увидят, что у тебя дрифтуют машины и какие именно");
@@ -636,6 +646,7 @@ impl P {
                 let top = q.cy() - 8.0 * lines.len() as f32;
                 for (i, l) in lines.iter().enumerate() { text::put(&mut self.cv, F::Small, l, &r(q.x + 102.0, top + 16.0 * i as f32, w, 16.0), 0.0, if trouble { th.text } else { th.dim }); }
             }
+            Id::Time(n) => text::put(&mut self.cv, F::Strong, &self.times[n], &q, 1.0, th.text),
             Id::Upd => {
                 let lines = text::wrap(F::Small, &self.upd, q.w, 2);
                 for (i, l) in lines.iter().enumerate() { text::put(&mut self.cv, F::Small, l, &r(q.x, q.y + 1.0 + 16.0 * i as f32, q.w, 16.0), 0.0, th.dim); }
@@ -1038,7 +1049,7 @@ impl P {
                 match v.iter().position(|k| *k == i) { Some(p) if v.len() > 1 => { v.remove(p); } Some(_) => {} None => v.push(i) }
                 settings::set_skins(v);
             }
-            Id::Slider(_) | Id::Status | Id::Upd | Id::Bar => return out,
+            Id::Slider(_) | Id::Status | Id::Time(_) | Id::Upd | Id::Bar => return out,
         }
         settings::save();
         self.words();
