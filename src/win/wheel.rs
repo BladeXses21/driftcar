@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static CAR: AtomicUsize = AtomicUsize::new(0);
 static GRAB: AtomicBool = AtomicBool::new(false); // машину держат мышкой
 
-pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 4], thumbs: [bool; 3], bang: bool, field: Vec<[i32; 4]> }
+pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 7], thumbs: [bool; 6], bang: bool, again: bool, fresh: bool, field: Vec<[i32; 4]> }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -38,6 +38,7 @@ unsafe fn down(scan: u32, or: VIRTUAL_KEY) -> bool {
 }
 
 fn next() { let n = SET.vals[CARS].load(Relaxed).max(1) as usize; CAR.store((CAR.load(Relaxed) + 1) % n, Relaxed); }
+fn swap() { SET.track.fetch_xor(true, Relaxed); settings::save(); }
 fn lamps() { SET.lamps.fetch_xor(true, Relaxed); settings::save(); }
 
 impl Wheel {
@@ -47,7 +48,7 @@ impl Wheel {
         let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, cls, w!("DriftCar"), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
         let _ = SetLayeredWindowAttributes(win, COLORREF(0), 1, LWA_ALPHA);
         if RegisterHotKey(win, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44).is_err() { settings::log("Ctrl+Alt+D занято другой программой"); }
-        Wheel { win, on: false, asked: None, held: [true; 4], thumbs: [true; 3], bang: false, field: vec![] }
+        Wheel { win, on: false, asked: None, held: [true; 7], thumbs: [true; 6], bang: false, again: false, fresh: false, field: vec![] }
     }
     pub fn on(&self) -> bool { self.on }
 
@@ -65,7 +66,7 @@ impl Wheel {
         let f = field();
         if f != self.field { self.cover(f); }
         if !self.on {
-            self.on = true; self.asked = Some(Instant::now()); self.held = [true; 4]; self.thumbs = [true; 3];
+            self.on = true; self.asked = Some(Instant::now()); self.held = [true; 7]; self.thumbs = [true; 6]; self.again = false; self.fresh = false;
             let _ = ShowWindow(self.win, SW_SHOW);
             super::tray::driving();
         }
@@ -73,20 +74,21 @@ impl Wheel {
         if mine { self.asked = None; }
         // первые мгновения просим фокус; не дали, его вернёт щелчок по экрану
         if self.asked.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) { let _ = SetForegroundWindow(self.win); let _ = SetFocus(self.win); }
-        // нажатия: Esc, Tab, F, L. Буквы по месту на клавиатуре, раскладка не важна
-        for (n, vk) in [VK_ESCAPE.0 as i32, VK_TAB.0 as i32, MapVirtualKeyW(0x21, MAPVK_VSC_TO_VK) as i32, MapVirtualKeyW(0x26, MAPVK_VSC_TO_VK) as i32].into_iter().enumerate() {
+        // нажатия: Esc, Tab, F, L, R, N, T. Буквы по месту на клавиатуре, раскладка не важна
+        let key = |scan| MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) as i32;
+        for (n, vk) in [VK_ESCAPE.0 as i32, VK_TAB.0 as i32, key(0x21), key(0x26), key(0x13), key(0x31), key(0x14)].into_iter().enumerate() {
             let q = GetAsyncKeyState(vk);
             let fresh = !self.held[n] && (q < 0 || q & 1 != 0); // младший бит: успели нажать и отпустить между кадрами
             self.held[n] = q < 0;
             if !fresh || !mine && n != 0 { continue; } // Esc слышен всегда: это единственный выход
-            match n { 0 => SET.drive.store(false, Relaxed), 1 => next(), 2 => self.bang = true, _ => lamps() }
+            match n { 0 => SET.drive.store(false, Relaxed), 1 => next(), 2 => self.bang = true, 3 => lamps(), 4 => self.again = true, 5 => self.fresh = true, _ => swap() }
         }
         // геймпаду фокус не нужен: печатать он не мешает
         let p = pad::now();
-        for (n, on) in [p.next, p.bang, p.lamps].into_iter().enumerate() {
+        for (n, on) in [p.next, p.bang, p.lamps, p.again, p.fresh, p.swap].into_iter().enumerate() {
             let fresh = on && !self.thumbs[n];
             self.thumbs[n] = on;
-            if fresh { match n { 0 => next(), 1 => self.bang = true, _ => lamps() } }
+            if fresh { match n { 0 => next(), 1 => self.bang = true, 2 => lamps(), 3 => self.again = true, 4 => self.fresh = true, _ => swap() } }
         }
         let mut h = Hands { gas: p.gas, brake: p.brake, steer: p.steer, hand: p.hand, drag: None };
         if mine { // клавиши и геймпад складываются, рулит клавиша, если нажата
@@ -115,4 +117,7 @@ impl Wheel {
         (self.on && GRAB.load(Relaxed) && GetCursorPos(&mut p).is_ok()).then_some(p)
     }
     pub fn bang(&mut self) -> bool { std::mem::take(&mut self.bang) }
+    /// Трасса: проехать заново, проложить другую.
+    pub fn again(&mut self) -> bool { std::mem::take(&mut self.again) }
+    pub fn fresh(&mut self) -> bool { std::mem::take(&mut self.fresh) }
 }

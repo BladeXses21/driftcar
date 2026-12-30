@@ -78,7 +78,7 @@ pub unsafe fn driving() {
     let mut d = nid(h);
     d.uFlags = NIF_INFO; d.dwInfoFlags = NIIF_NONE;
     put(&mut d.szInfoTitle, "Ты за рулём");
-    put(&mut d.szInfo, "W A S D или стрелки: езда. Пробел: ручник. F: выстрел. L: фары. Tab: другая машина. Мышкой: тянуть машину. Выйти: Esc.");
+    put(&mut d.szInfo, "W A S D или стрелки: езда. Пробел: ручник. F: выстрел. L: фары. T: дрифт-трасса. Tab: другая машина. Мышкой: тянуть машину. Выйти: Esc.");
     let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
 }
 /// Перед выходом, чтобы в трее не остался призрак.
@@ -100,7 +100,10 @@ unsafe fn menu(h: HWND) {
     item(m, 6, false, "Настройки…");
     item(m, 8, false, "Скины…");
     sep();
-    item(m, 12, SET.drive.load(Relaxed), "Порулить самому\tCtrl+Alt+D");
+    let (drive, track) = (SET.drive.load(Relaxed), SET.track.load(Relaxed));
+    // сочетание клавиш возвращает туда, где рулили в прошлый раз
+    item(m, 12, drive && !track, if track { "Порулить самому" } else { "Порулить самому\tCtrl+Alt+D" });
+    item(m, 14, drive && track, if track { "Дрифт-трасса\tCtrl+Alt+D" } else { "Дрифт-трасса" });
     item(m, 3, SET.paused.load(Relaxed), "Спрятать");
     sep();
     let src = SET.source.load(Relaxed);
@@ -144,7 +147,7 @@ unsafe fn menu(h: HWND) {
         5 => { SET.follow.fetch_xor(true, Relaxed); }
         11 => { SET.lamps.fetch_xor(true, Relaxed); }
         13 => { SET.discord.fetch_xor(true, Relaxed); }
-        12 => { SET.drive.fetch_xor(true, Relaxed); }
+        12 | 14 => { let on = drive && track == (id == 14); SET.track.store(id == 14, Relaxed); SET.drive.store(!on, Relaxed); }
         6 => panel::open(panel::RIDE),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),
         110..=125 => settings::set_route(id - 110),

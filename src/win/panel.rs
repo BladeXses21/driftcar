@@ -1,10 +1,10 @@
 //! Окно настроек. Всё рисуем сами на свой холст: страница слева выбирается, справа карточки со строками.
 //! Настройки применяются сразу. Перерисовываем только то, что изменилось или движется.
-use super::settings::{self, CARS, DIST, SET, SILENT, SLIDERS};
+use super::settings::{self, CARS, ROAD, DIST, SET, SILENT, SLIDERS};
 use super::text::{self, F};
 use super::theme::{self, Theme};
 use super::{clock, draw::*, gallery, icons, neon, pad, routes, update};
-use driftcar::{route::ROUTES, skins, world::PLANS};
+use driftcar::{course::{Class, LEVELS}, route::ROUTES, skins, world::PLANS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,8 +27,8 @@ const HINT: &str = "Отметь одну или несколько, машин�
 /// Пояснения к строю, по порядку PLANS.
 const PLAN_NOTES: [&str; 5] = ["Сами выбирают, как ехать дальше", "Катаются кто где", "Друг за другом по одной линии", "Рядом, одинаковыми дугами", "По одному большому кругу"];
 /// Пояснения к ползункам, по порядку SLIDERS.
-const NOTES: [&str; 13] = ["", "Насколько музыка их заводит", "", "Насколько боком ставит машину", "Чем больше, тем плавнее и ленивее", "Сколько резины остаётся за машиной",
-    "", "", "", "", "Как часто стреляет выхлоп", "", "Сколько места между машинами"];
+const NOTES: [&str; 14] = ["", "Насколько музыка их заводит", "", "Насколько боком ставит машину", "Чем больше, тем плавнее и ленивее", "Сколько резины остаётся за машиной",
+    "", "", "", "", "Как часто стреляет выхлоп", "", "Сколько места между машинами", "Насколько сильно она закрывает рабочий стол"];
 
 const SIDE: f32 = 204.0; // ширина боковой панели
 const SIDE_TOP: f32 = 96.0; // над разделами: название и машинка вокруг него
@@ -39,7 +39,7 @@ const SIZE_W: f32 = 924.0;
 const SIZE_H: f32 = 624.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Discord, Time(usize), Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
+enum Id { Side(usize), Look(usize), Source(usize), Status, Follow, Route(usize), Cars(usize), Plan(usize), Screen, OnTop, Slider(usize), Reset, Pop, Lamps, Drive, Track, Level(usize), Discord, Time(usize), Auto, Repo, Check, Upd, Skin(usize), Neon(usize), Bar }
 
 struct Item { id: Id, q: R, g: usize, fix: bool }
 enum Deco { Card(R), Sep(f32, f32, f32), Text(F, String, R, f32, bool), Key(R, String), Seg(R, usize, Id) }
@@ -160,10 +160,12 @@ unsafe fn dress(win: HWND, th: &Theme, k: f32) {
 /// Слепок настроек: по нему видно, что их поменяли не здесь.
 fn snapshot() -> Vec<u32> {
     let b = |v: &std::sync::atomic::AtomicBool| v.load(Relaxed) as u32;
-    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), pad::kind(), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
+    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), b(&SET.track), SET.level.load(Relaxed) as u32, best(0) as u32, best(1) as u32, pad::kind(), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
     v.extend(SET.vals.iter().map(|a| a.load(Relaxed)));
     v
 }
+/// Рекорд на выбранной сложности: 0 клавиатура и геймпад, 1 мышка.
+fn best(class: usize) -> i64 { super::score::best(SET.level.load(Relaxed), if class == 0 { Class::Wheel } else { Class::Mouse }) }
 fn shown(i: usize) -> String { let v = SET.vals[i].load(Relaxed); if v == 0 { "нет".into() } else { format!("{v}{}", SLIDERS[i].unit) } }
 
 /// Сборка страницы сверху вниз.
@@ -435,13 +437,29 @@ impl P {
                 b.button(Id::Drive, q, 184.0);
                 b.toggle(Id::Follow, "Ехать за курсором", "Машины гонятся за мышью, маршрут в это время отдыхает");
                 b.close();
+                b.head("Дрифт-трасса");
+                b.open();
+                let q = b.row(76.0);
+                b.label(q, "Проехать на очки", "Дорога сама строится перед машиной. Очки дают за занос в поворотах, в золотой полосе втрое больше. Чистые повороты подряд поднимают множитель.", 220.0);
+                b.button(Id::Track, q, 184.0);
+                let q = b.row(52.0);
+                b.label(q, "Сложность", "", 320.0);
+                b.seg(q, 300.0, &LEVELS.map(|l| l.name.to_string()), Id::Level);
+                b.slider(ROAD);
+                for (i, n) in ["Рекорд с клавиатуры и геймпада", "Рекорд мышкой"].into_iter().enumerate() {
+                    let q = b.row(46.0);
+                    b.label(q, n, "", 200.0);
+                    let v = best(i);
+                    b.text(F::Strong, &if v > 0 { super::score::number(v) } else { "ещё нет".into() }, r(q.right() - 196.0, q.y, 180.0, q.h), 1.0, v == 0);
+                }
+                b.close();
                 b.head("Клавиши");
                 b.open();
                 let q = b.row(54.0);
                 b.label(q, "Тянуть машину", "Зажми кнопку в любом месте экрана и веди, как игрушечную", 170.0);
                 let kw = text::width(F::Head, "Мышка") + 20.0;
                 b.deco.push(Deco::Key(r(q.right() - 16.0 - kw, q.cy() - 14.0, kw, 27.0), "Мышка".into()));
-                let rows: [(&str, &[&str]); 7] = [("Езда", &["W", "A", "S", "D", "или", "←", "↑", "↓", "→"]), ("Ручник", &["Пробел"]), ("Выстрел", &["F"]), ("Фары", &["L"]), ("Другая машина", &["Tab"]), ("Отпустить руль", &["Esc"]), ("Сесть за руль из любой программы", &["Ctrl", "Alt", "D"])];
+                let rows: [(&str, &[&str]); 10] = [("Езда", &["W", "A", "S", "D", "или", "←", "↑", "↓", "→"]), ("Ручник", &["Пробел"]), ("Выстрел", &["F"]), ("Фары", &["L"]), ("Другая машина", &["Tab"]), ("На трассу и обратно", &["T"]), ("Трасса заново", &["R"]), ("Другая трасса", &["N"]), ("Отпустить руль", &["Esc"]), ("Сесть за руль из любой программы", &["Ctrl", "Alt", "D"])];
                 keyboard(&mut b, &rows);
                 b.close();
                 b.head("Геймпад");
@@ -449,8 +467,8 @@ impl P {
                 let kind = pad::kind();
                 let q = b.row(54.0);
                 b.label(q, ["Не подключён", "Подключён Xbox", "Подключён PlayStation"][kind as usize], if kind == pad::NONE { "Подключи его, он найдётся сам. Подходят Xbox, DualShock 4 и DualSense" } else { "Сядь за руль, и можно ехать" }, 0.0);
-                let rows: [(&str, &[&str]); 6] = if kind == pad::SONY { [("Тормоз и газ", &["L2", "R2"]), ("Руль", &["Левый стик"]), ("Ручник", &["Крестик"]), ("Выстрел", &["Квадрат"]), ("Фары", &["Треугольник"]), ("Другая машина", &["R1"])] }
-                    else { [("Тормоз и газ", &["LT", "RT"]), ("Руль", &["Левый стик"]), ("Ручник", &["A"]), ("Выстрел", &["X"]), ("Фары", &["Y"]), ("Другая машина", &["RB"])] };
+                let rows: [(&str, &[&str]); 9] = if kind == pad::SONY { [("Тормоз и газ", &["L2", "R2"]), ("Руль", &["Левый стик"]), ("Ручник", &["Крестик"]), ("Выстрел", &["Квадрат"]), ("Фары", &["Треугольник"]), ("Другая машина", &["R1"]), ("На трассу и обратно", &["Share"]), ("Трасса заново", &["Options"]), ("Другая трасса", &["Круг"])] }
+                    else { [("Тормоз и газ", &["LT", "RT"]), ("Руль", &["Левый стик"]), ("Ручник", &["A"]), ("Выстрел", &["X"]), ("Фары", &["Y"]), ("Другая машина", &["RB"]), ("На трассу и обратно", &["View"]), ("Трасса заново", &["Menu"]), ("Другая трасса", &["B"])] };
                 keyboard(&mut b, &rows);
                 b.close();
             }
@@ -694,7 +712,9 @@ impl P {
             Id::Reset => { let s = if self.undo.is_some() { "Вернуть" } else { "Сбросить всё" }; self.button(&q, id, s, false) }
             Id::Pop => self.button(&q, id, "Пробный выстрел", false),
             Id::Check => self.button(&q, id, "Проверить сейчас", false),
-            Id::Drive => { let on = SET.drive.load(Relaxed); self.button(&q, id, if on { "Ты за рулём" } else { "Сесть за руль" }, true) }
+            Id::Level(i) => self.part(&q, id, LEVELS[i].name, SET.level.load(Relaxed) == i),
+            Id::Track => { let on = SET.drive.load(Relaxed) && SET.track.load(Relaxed); self.button(&q, id, if on { "Ты на трассе" } else { "На трассу" }, true) }
+            Id::Drive => { let on = SET.drive.load(Relaxed) && !SET.track.load(Relaxed); self.button(&q, id, if on { "Ты за рулём" } else { "Сесть за руль" }, true) }
             Id::Repo => {
                 let hv = self.an(id, 0, (self.hover == Some(id) && !self.editing) as u8 as f32, 120.0);
                 self.cv.rect(&q, 8.0, th.well);
@@ -831,7 +851,7 @@ impl P {
         let (q, rad) = match id {
             Id::Slider(_) => (r(q.x - 2.0, q.y + 5.0, q.w + 4.0, q.h - 10.0), 13.0),
             Id::Follow | Id::OnTop | Id::Lamps | Id::Discord | Id::Auto => (r(q.right() - 60.0, q.cy() - 16.0, 48.0, 32.0), 16.0),
-            Id::Reset | Id::Pop | Id::Check | Id::Drive => (q.grow(4.0), 19.0),
+            Id::Reset | Id::Pop | Id::Check | Id::Drive | Id::Track => (q.grow(4.0), 19.0),
             Id::Route(_) | Id::Skin(_) => (q.grow(4.0), 15.0),
             Id::Neon(_) => (r(q.cx() - 19.0, q.cy() - 19.0, 38.0, 38.0), 19.0),
             Id::Plan(_) => (r(q.x + 3.0, q.y + 2.0, q.w - 6.0, q.h - 4.0), 9.0),
@@ -1012,7 +1032,7 @@ impl P {
         self.focus = Some(id);
         self.mark(Some(id));
         match id {
-            Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) => { out.extend(self.act(id)); } // выбор виден сразу, как нажал
+            Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) | Id::Level(_) => { out.extend(self.act(id)); } // выбор виден сразу, как нажал
             Id::Slider(_) => self.drag(x),
             Id::Bar => { self.grab = y - self.thumb().map_or(y, |t| t.y); self.focus = None; }
             Id::Screen => self.open_menu(),
@@ -1026,7 +1046,7 @@ impl P {
         if let Id::Slider(_) = id { settings::save(); return vec![]; }
         if id == Id::Screen { return vec![]; }
         self.point(x, y);
-        if self.hover != Some(id) || matches!(id, Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) | Id::Bar) { return vec![]; }
+        if self.hover != Some(id) || matches!(id, Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) | Id::Level(_) | Id::Bar) { return vec![]; }
         if let Id::Skin(n) = id { // щёлкнули по кружку неона
             let dot = self.place(id).is_some_and(|q| Self::dot(&q).grow(5.0).has(x, y));
             if dot && settings::skins().contains(&n) { self.whose(n); return vec![]; }
@@ -1053,7 +1073,8 @@ impl P {
             Id::Discord => { SET.discord.fetch_xor(true, Relaxed); }
             Id::Auto => { SET.auto_update.fetch_xor(true, Relaxed); }
             Id::Pop => { SET.test_pop.store(true, Relaxed); return out; }
-            Id::Drive => { SET.drive.store(true, Relaxed); self.mark(Some(id)); return out; }
+            Id::Level(i) => SET.level.store(i.min(LEVELS.len() - 1), Relaxed),
+            Id::Drive | Id::Track => { SET.track.store(id == Id::Track, Relaxed); SET.drive.store(true, Relaxed); }
             Id::Reset => match self.undo.take() {
                 Some(v) => for (i, v) in v.into_iter().enumerate() { settings::put(i, v); },
                 None => {
@@ -1114,7 +1135,7 @@ impl P {
     fn on(&self, id: Id) -> bool {
         match id {
             Id::Side(i) => self.page == i, Id::Look(i) => SET.look.load(Relaxed) == i, Id::Source(i) => SET.source.load(Relaxed) == i, Id::Route(i) => SET.route.load(Relaxed) == i,
-            Id::Cars(i) => SET.vals[CARS].load(Relaxed) as usize == i + 1, Id::Plan(i) => SET.plan.load(Relaxed) == i,
+            Id::Level(i) => SET.level.load(Relaxed) == i, Id::Cars(i) => SET.vals[CARS].load(Relaxed) as usize == i + 1, Id::Plan(i) => SET.plan.load(Relaxed) == i,
             Id::Skin(i) => settings::skins().first() == Some(&i), Id::Neon(i) => settings::neon(neon::who()) == i, _ => false,
         }
     }
@@ -1154,7 +1175,7 @@ impl P {
         };
         let Some(id) = to else { if dy != 0 { let y = self.to + 60.0 * dy as f32; self.scroll_to(y); } return vec![] };
         self.set_focus(id);
-        if matches!(id, Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) | Id::Plan(_) | Id::Neon(_)) { self.act(id) } else { vec![] }
+        if matches!(id, Id::Side(_) | Id::Look(_) | Id::Source(_) | Id::Cars(_) | Id::Level(_) | Id::Plan(_) | Id::Neon(_)) { self.act(id) } else { vec![] }
     }
     fn nudge(&mut self, i: usize, d: i32) { let v = SET.vals[i].load(Relaxed) as i32 + d; self.put(i, v.max(0) as u32); settings::save(); }
 

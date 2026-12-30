@@ -8,6 +8,7 @@ mod icons;
 mod pad;
 mod panel;
 mod routes;
+mod score;
 mod settings;
 mod text;
 mod theme;
@@ -17,7 +18,7 @@ mod neon;
 mod wheel;
 
 use driftcar::{audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
-use settings::{val, AGGR, CARS, DIST, MARKS, SET, SILENT, SIZE};
+use settings::{val, AGGR, CARS, DIST, MARKS, ROAD, SET, SILENT, SIZE};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -114,6 +115,24 @@ impl Screen {
 
 unsafe fn class_of(h: HWND) -> String { let mut b = [0u16; 64]; let n = GetClassNameW(h, &mut b); String::from_utf16_lossy(&b[..n as usize]) }
 
+/// Мини-игра: своя машина на своей дороге. Остальные машины её ждут на прежних местах.
+struct Play { key: (usize, [i32; 4], u32, bool), world: World, game: driftcar::game::Game, board: score::Board, skin: usize, place: Rect, rest: f32 }
+impl Play {
+    fn new(key: (usize, [i32; 4], u32, bool), place: Rect, k: f32, seed: u32) -> Play {
+        let mut world = World::new(vec![place], f32::from_bits(key.2), key.3, seed as u64);
+        let game = driftcar::game::Game::new(key.0, seed, place, &mut world.cars[0]);
+        Play { key, world, game, board: score::Board::new(k, key.0), skin: usize::MAX, place, rest: 0.0 }
+    }
+    /// Та же дорога с начала или другая.
+    fn again(&mut self, seed: u32) {
+        self.world = World::new(vec![self.place], f32::from_bits(self.key.2), self.key.3, seed as u64);
+        self.game = driftcar::game::Game::new(self.key.0, seed, self.place, &mut self.world.cars[0]);
+        self.board = score::Board::new(self.board.k(), self.key.0);
+        self.rest = 0.0;
+    }
+}
+fn dice() -> u32 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_nanos() / 1000) as u32).unwrap_or(7) }
+
 /// На переднем плане игра или видео на весь экран.
 unsafe fn fullscreen_app(s: &Screen) -> bool {
     let f = GetForegroundWindow();
@@ -181,6 +200,7 @@ pub fn run() {
         update::load_addons();
         settings::load();
         clock::load();
+        score::load();
 
         let feats = Arc::new(Mutex::new(Features { silent: true, ..Default::default() }));
         capture::spawn(feats.clone());
@@ -214,6 +234,8 @@ pub fn run() {
         let (mut tell, mut moved, mut driving) = (Instant::now(), None::<Instant>, None);
         discord::start();
         pad::start();
+        let mut play: Option<Play> = None;
+        let auto = std::env::var_os("DRIFTCAR_TEST_AUTO").is_some(); // проверка: по трассе едет программа
         let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
         let mut look = (0u32, 0.0f32, 0.0f32);
@@ -234,6 +256,7 @@ pub fn run() {
                     let shift = [(scr.x - s.x) as f32, (scr.y - s.y) as f32];
                     scr = s;
                     look.0 = 0; // нарисовать заново, даже если все стоят
+                    play = None; (scene.road, scene.labels) = (None, vec![]);
                     sim.set_screen(scr.rects(), shift);
                     scene.clear(cv.buf(), &mut dirty);
                     present(hwnd, &cv, &scr, &dirty);
@@ -254,14 +277,14 @@ pub fn run() {
             if tell.elapsed() > Duration::from_millis(500) {
                 tell = Instant::now();
                 let s = settings::skins();
-                if sim.cars.iter().any(|c| c.v > c.scale * 0.3) { moved = Some(Instant::now()); }
+                if sim.cars.iter().chain(play.iter().flat_map(|p| &p.world.cars)).any(|c| c.v > c.scale * 0.3) { moved = Some(Instant::now()); }
                 // короткая пауза между песнями статус не меняет
                 let now = discord::Now { cars: (0..sim.cars.len()).map(|i| s[i % s.len()]).collect(), moving: moved.is_some_and(|t| t.elapsed() < Duration::from_secs(8)), driver: driving.map(|k: usize| k.min(sim.cars.len() - 1)) };
                 discord::tell((!hidden).then_some(now));
             }
             let mut hands = wheel.step(hidden, || scr.mons.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
             if let Some((k, h)) = &mut hands {
-                let c = &sim.cars[(*k).min(sim.cars.len() - 1)];
+                let c = play.as_ref().map_or(&sim.cars[(*k).min(sim.cars.len() - 1)], |p| &p.world.cars[0]);
                 // тянут мышкой: газ, тормоз и руль молчат, ручник остаётся
                 if let Some(p) = wheel.hand() {
                     let to = [((p.x - scr.x) as f32 - c.x) / c.scale, ((p.y - scr.y) as f32 / c.ky - c.y) / c.scale];
@@ -280,6 +303,51 @@ pub fn run() {
             f.rush *= g.min(1.0);
             if f.silent { f.intensity = 0.0; }
 
+            // дрифт-трасса
+            if let Some((k, h)) = hands.filter(|_| SET.track.load(Relaxed)) {
+                let all = settings::skins();
+                let skin = all[k % all.len()];
+                let (place, top, dpi) = (scr.rects()[0], top_view(&[skin]), scr.dpi as f32 / 96.0);
+                let key = (SET.level.load(Relaxed), [place.x0 as i32, place.y0 as i32, place.x1 as i32, place.y1 as i32], driftcar::game::scale(place, val(SIZE)).to_bits(), top);
+                let (again, fresh) = (wheel.again(), wheel.fresh());
+                if play.as_ref().is_none_or(|p| p.key != key) {
+                    scene.clear(cv.buf(), &mut dirty);
+                    present(hwnd, &cv, &scr, &dirty);
+                    play = Some(Play::new(key, place, dpi, dice()));
+                    last = Instant::now();
+                }
+                let p = play.as_mut().unwrap();
+                if again { let s = p.game.seed; p.again(s); } else if fresh { p.again(dice()); }
+                let rev = SET.skins_rev.load(Relaxed) as usize * 1000 + skin;
+                if p.skin != rev { p.skin = rev; scene.skins = vec![skin]; scene.neon = vec![settings::neon(skin)]; scene.top_view = top; }
+                scene.lamps = SET.lamps.load(Relaxed);
+                // стоим и ничего не меняется: кадры реже
+                if p.rest > 1.0 && h == Default::default() && !auto { std::thread::sleep(Duration::from_millis(40)); }
+                let _ = DwmFlush();
+                while last.elapsed() < Duration::from_micros(12_500) { std::thread::sleep(Duration::from_millis(1)); }
+                let dt = last.elapsed().as_secs_f32().min(0.05);
+                if p.world.cars[0].v.abs() > p.world.cars[0].scale * 0.3 { clock::add(last.elapsed().as_micros().min(500_000) as u64); }
+                last = Instant::now();
+                let h = if auto { p.game.pilot(&p.world.cars[0]) } else { h };
+                p.world.set_tune(settings::tune());
+                p.world.driver = Some((0, h));
+                if wheel.bang() { p.world.cars[0].bang(); }
+                p.world.step(dt, &f, None);
+                if let Some(e) = p.game.step(dt, &h, &mut p.world.cars[0]) { p.board.event(e, &p.game); }
+                p.rest = if p.game.still(&p.world.cars[0]) { p.rest + dt } else { 0.0 };
+                scene.labels = p.board.labels(dt, &p.game, &p.world.cars[0], place);
+                scene.road = Some(p.game.ribbon(val(ROAD)));
+                scene.frame(&mut p.world.cars, &f, dt, cv.buf(), &mut dirty);
+                present(hwnd, &cv, &scr, &dirty);
+                continue;
+            }
+            if play.take().is_some() { // вернулись к обычной езде
+                (scene.road, scene.labels) = (None, vec![]);
+                scene.clear(cv.buf(), &mut dirty);
+                present(hwnd, &cv, &scr, &dirty);
+                look.0 = 0;
+                last = Instant::now();
+            }
             let now_look = (SET.skins_rev.load(Relaxed), val(MARKS), scr.scale());
             let changed = now_look != look;
             if changed {

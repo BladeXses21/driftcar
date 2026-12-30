@@ -10,7 +10,7 @@ pub struct Slider { pub key: &'static str, pub name: &'static str, pub min: u32,
 const fn sl(key: &'static str, name: &'static str, min: u32, max: u32) -> Slider { Slider { key, name, min, max, def: 100, unit: "%" } }
 
 /// Ползунки в процентах; 100 = как задумано. Порядок = порядок в окне.
-pub const SLIDERS: [Slider; 13] = [
+pub const SLIDERS: [Slider; 14] = [
     sl("size_pct", "Размер машинки", 50, 200),
     sl("aggr", "Реакция на музыку", 40, 200),
     sl("speed", "Скорость", 50, 170),
@@ -24,12 +24,14 @@ pub const SLIDERS: [Slider; 13] = [
     sl("fire_rate", "Частота выстрелов", 0, 200),
     Slider { key: "cars", name: "Сколько машин", min: 1, max: 6, def: 3, unit: "" },
     sl("dist", "Дистанция в строю", 80, 200),
+    sl("road", "Плотность дороги", 30, 200),
 ];
 pub const SIZE: usize = 0;
 pub const AGGR: usize = 1;
 pub const MARKS: usize = 5;
 pub const CARS: usize = 11;
 pub const DIST: usize = 12;
+pub const ROAD: usize = 13;
 
 pub const SILENT: u32 = u32::MAX;
 pub struct Settings {
@@ -46,6 +48,7 @@ pub struct Settings {
     pub lamps: AtomicBool,              // фары
     pub discord: AtomicBool, pub discord_id: Mutex<String>, // показывать статус в Discord; свой номер приложения вместо вшитого
     pub drive: AtomicBool,              // человек за рулём (или просится)
+    pub track: AtomicBool, pub level: AtomicUsize, // за рулём на дрифт-трассе, а не просто так; её сложность
     pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
 }
@@ -53,7 +56,7 @@ pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), drive: AtomicBool::new(false), track: AtomicBool::new(false), level: AtomicUsize::new(0), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -112,6 +115,8 @@ pub fn load() {
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
             "look" => SET.look.store(n.min(2), Relaxed),
             "lamps" => SET.lamps.store(n != 0, Relaxed),
+            "track" => SET.track.store(n != 0, Relaxed),
+            "level" => SET.level.store(n.min(driftcar::course::LEVELS.len() - 1), Relaxed),
             "discord" => SET.discord.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
@@ -142,6 +147,7 @@ pub fn save() {
     let d = SET.discord_id.lock().unwrap().clone();
     if !d.is_empty() { t += &format!("discord_id={d}\n"); }
     t += &format!("source={}\nway={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
+    t += &format!("track={}\nlevel={}\n", SET.track.load(Relaxed) as u8, SET.level.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
     let m = SET.screen.lock().unwrap().clone();

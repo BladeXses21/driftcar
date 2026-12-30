@@ -700,6 +700,31 @@ impl Sim {
         if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
         self.feel = Some(c);
     }
+    /// Машина человека как TyreCar: ход и угол, места нет.
+    pub fn tyres(&self) -> TyreCar {
+        let mut c = self.feel.unwrap_or_else(|| TyreCar::new(TyreTune::BASE));
+        let (v, a) = ((self.v / self.scale) as f64, -self.beta as f64);
+        (c.x, c.y, c.th, c.vx, c.vy) = (0.0, 0.0, (self.phi + self.beta) as f64, v * a.cos(), v * a.sin());
+        c
+    }
+    /// Обратно: место в точках, ход и угол. jump: машину переставили, прежнее движение забыть.
+    pub fn set_tyres(&mut self, c: &TyreCar, at: [f32; 2], jump: bool) {
+        let (vf, vr) = (c.vx as f32, c.vy as f32);
+        let v = vf.hypot(vr);
+        if vf >= 0.0 { self.v = v * self.scale; self.beta = (-vr).atan2(vf); } else { self.v = -v * self.scale; self.beta = vr.atan2(-vf); }
+        if v < 1e-3 { self.v = 0.0; self.beta = 0.0; }
+        self.phi = wrap(c.th as f32 - self.beta);
+        if jump { (self.x, self.y) = (at[0], at[1]); self.feel = None; self.omega = 0.0; self.yaw = 0.0; self.last_wheels = None; self.wake.fresh = false; }
+    }
+    /// Экран поехал: сдвинуть машину и всё, что от неё осталось в воздухе.
+    pub fn slide(&mut self, d: [f32; 2]) {
+        self.x += d[0]; self.y += d[1];
+        self.wake.at[0] += d[0]; self.wake.at[1] += d[1];
+        if let Some(w) = &mut self.last_wheels { for p in w { p[0] += d[0]; p[1] += d[1]; } }
+        for p in &mut self.smoke { p.x += d[0]; p.y += d[1]; }
+        for p in &mut self.flames { p.x += d[0]; p.y += d[1]; }
+        for p in &mut self.sparks { p.x += d[0]; p.y += d[1]; p.px += d[0]; p.py += d[1]; }
+    }
     pub fn bang(&mut self) { if self.since_pop > 0.12 { self.since_pop = 0.0; let p = self.rng.r(0.95, 1.35); self.pops.push((0.0, p)); } }
 
     fn pops(&mut self, dt: f32, i: f32, beat: bool, drop: bool) {

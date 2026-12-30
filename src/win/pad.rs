@@ -9,8 +9,9 @@ use windows::Win32::UI::Input::XboxController::*;
 
 /// Что нажато. go и stop 0..1, steer -1..1, плюс вправо.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub struct Pad { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool, pub bang: bool, pub lamps: bool, pub next: bool }
-static NOW: Mutex<Pad> = Mutex::new(Pad { gas: 0.0, brake: 0.0, steer: 0.0, hand: false, bang: false, lamps: false, next: false });
+pub struct Pad { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool, pub bang: bool, pub lamps: bool, pub next: bool,
+    pub again: bool, pub fresh: bool, pub swap: bool } // трасса: заново, другая, туда и обратно
+static NOW: Mutex<Pad> = Mutex::new(Pad { gas: 0.0, brake: 0.0, steer: 0.0, hand: false, bang: false, lamps: false, next: false, again: false, fresh: false, swap: false });
 static KIND: AtomicU32 = AtomicU32::new(NONE);
 pub const NONE: u32 = 0;
 pub const XBOX: u32 = 1;
@@ -28,15 +29,17 @@ fn xbox(g: &XINPUT_GAMEPAD) -> Pad {
     Pad {
         gas: trigger(g.bRightTrigger as f32 / 255.0), brake: trigger(g.bLeftTrigger as f32 / 255.0), steer: stick(g.sThumbLX as f32 / 32767.0),
         hand: on(XINPUT_GAMEPAD_A), bang: on(XINPUT_GAMEPAD_X), lamps: on(XINPUT_GAMEPAD_Y), next: on(XINPUT_GAMEPAD_RIGHT_SHOULDER),
+        again: on(XINPUT_GAMEPAD_START), fresh: on(XINPUT_GAMEPAD_B), swap: on(XINPUT_GAMEPAD_BACK),
     }
 }
-/// DualShock 4 и DualSense: R2 на оси U, L2 на V (Windows меняет их местами: Ry это U, Rx это V), кнопки по порядку квадрат, крестик, круг, треугольник, L1, R1.
+/// DualShock 4 и DualSense: R2 на оси U, L2 на V (Windows меняет их местами: Ry это U, Rx это V), кнопки по порядку квадрат, крестик, круг, треугольник, L1, R1, L2, R2, Share, Options.
 fn sony(i: &JOYINFOEX, c: &JOYCAPSW) -> Pad {
     let part = |v: u32, a: u32, b: u32| (v.saturating_sub(a)) as f32 / b.saturating_sub(a).max(1) as f32;
     let on = |n: u32| i.dwButtons & 1 << n != 0;
     Pad {
         gas: trigger(part(i.dwUpos, c.wUmin, c.wUmax)), brake: trigger(part(i.dwVpos, c.wVmin, c.wVmax)), steer: stick(part(i.dwXpos, c.wXmin, c.wXmax) * 2.0 - 1.0),
         hand: on(1), bang: on(0), lamps: on(3), next: on(5),
+        again: on(9), fresh: on(2), swap: on(8),
     }
 }
 
@@ -63,13 +66,14 @@ unsafe fn read(f: &Found) -> Option<Pad> {
 }
 
 pub fn start() {
-    // проверка без геймпада: DRIFTCAR_TEST_PAD=файл, в нём «газ тормоз руль ручник выстрел фары дальше»
+    // проверка без геймпада: DRIFTCAR_TEST_PAD=файл, в нём «газ тормоз руль ручник выстрел фары дальше», ещё можно «заново другая туда-обратно»
     if let Some(p) = std::env::var_os("DRIFTCAR_TEST_PAD") {
         std::thread::spawn(move || loop {
             let t = std::fs::read_to_string(&p).unwrap_or_default();
             let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            KIND.store(if v.len() == 7 { XBOX } else { NONE }, Relaxed);
-            *NOW.lock().unwrap() = if let &[g, b, s, h, x, y, n] = &v[..] { Pad { gas: trigger(g), brake: trigger(b), steer: stick(s), hand: h > 0.0, bang: x > 0.0, lamps: y > 0.0, next: n > 0.0 } } else { Pad::default() };
+            KIND.store(if v.len() >= 7 { XBOX } else { NONE }, Relaxed);
+            let more = |k: usize| v.get(k).is_some_and(|x| *x > 0.0);
+            *NOW.lock().unwrap() = if let &[g, b, s, h, x, y, n, ..] = &v[..] { Pad { gas: trigger(g), brake: trigger(b), steer: stick(s), hand: h > 0.0, bang: x > 0.0, lamps: y > 0.0, next: n > 0.0, again: more(7), fresh: more(8), swap: more(9) } } else { Pad::default() };
             std::thread::sleep(Duration::from_millis(15));
         });
         return;
@@ -102,8 +106,8 @@ mod tests {
     #[test]
     fn sony_layout() {
         let c = JOYCAPSW { wXmax: 65535, wUmax: 65535, wVmax: 65535, ..Default::default() };
-        let j = JOYINFOEX { dwXpos: 65535, dwUpos: 65535, dwVpos: 0, dwButtons: 0b1010, ..Default::default() };
-        assert_eq!(sony(&j, &c), Pad { gas: 1.0, steer: 1.0, hand: true, lamps: true, ..Default::default() });
+        let j = JOYINFOEX { dwXpos: 65535, dwUpos: 65535, dwVpos: 0, dwButtons: 0b10_0000_1010, ..Default::default() };
+        assert_eq!(sony(&j, &c), Pad { gas: 1.0, steer: 1.0, hand: true, lamps: true, again: true, ..Default::default() });
         assert_eq!(sony(&JOYINFOEX { dwXpos: 32767, ..Default::default() }, &c), Pad::default());
     }
 }

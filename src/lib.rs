@@ -10,3 +10,4 @@ pub mod route;
 pub mod glow;
 pub mod tyre;
 pub mod course;
+pub mod game;
