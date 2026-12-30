@@ -21,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Страницы, которые открывают из меню трея.
 pub const RIDE: usize = 0;
 pub const SKINS: usize = 1;
-pub const UPDATES: usize = 6;
-const NAMES: [&str; 7] = ["Поездка", "Скины", "Компания", "Характер", "Эффекты", "За рулём", "Обновления"];
+pub const UPDATES: usize = 7;
+const NAMES: [&str; 8] = ["Поездка", "Скины", "Компания", "Настройки", "Эффекты", "Управление", "Разное", "Обновления"];
 const HINT: &str = "Отметь одну или несколько, машины разберут их по номерам. Цвет неона для выбранной внизу.";
 /// Пояснения к строю, по порядку PLANS.
 const PLAN_NOTES: [&str; 5] = ["Сами выбирают, как ехать дальше", "Катаются кто где", "Друг за другом по одной линии", "Рядом, одинаковыми дугами", "По одному большому кругу"];
@@ -321,11 +321,10 @@ impl P {
                 b.seg(q, 324.0, &["Музыка".into(), "Микрофон".into(), "Без звука".into()], Id::Source);
                 let q = b.row(48.0);
                 b.items.push(Item { id: Id::Status, q, g: 99, fix: false });
-                b.toggle(Id::Follow, "Ехать за курсором", "Машины гонятся за мышью, маршрут в это время отдыхает");
                 b.close();
                 b.head("Маршрут");
                 b.next();
-                let (gap, n) = (10.0, 5);
+                let (gap, n) = (10.0, 4);
                 let tw = (w - gap * (n - 1) as f32) / n as f32;
                 let th = ((self.h - b.y - 20.0 - gap) / 2.0).clamp(96.0, 124.0);
                 for i in 0..ROUTES.len() { b.item(Id::Route(i), r(x + (tw + gap) * (i % n) as f32, b.y + (th + gap) * (i / n) as f32, tw, th)); }
@@ -364,19 +363,6 @@ impl P {
                     b.item(Id::Plan(i), q);
                 }
                 b.close();
-                b.head("Экраны");
-                b.open();
-                let on = SET.screen.lock().unwrap().clone();
-                let lost = !on.is_empty() && !self.screens.iter().any(|s| s.0 == on);
-                let q = b.row(if lost { 54.0 } else { 48.0 });
-                b.label(q, "Где катаются", if lost { "Выбранный экран отключён, пока ездят по всем" } else { "" }, 290.0);
-                b.button(Id::Screen, q, 280.0);
-                b.toggle(Id::OnTop, "Поверх всех окон", "Выключи, и машины будут кататься под окнами, по рабочему столу");
-                b.close();
-                b.head("Discord");
-                b.open();
-                b.toggle(Id::Discord, "Показывать в Discord", "Друзья увидят, что у тебя дрифтуют машины и какие именно");
-                b.close();
             }
             3 => {
                 b.open();
@@ -385,6 +371,15 @@ impl P {
                 b.head("Вид");
                 b.open();
                 for i in [0, 5] { b.slider(i); }
+                b.close();
+                b.head("Экраны");
+                b.open();
+                let on = SET.screen.lock().unwrap().clone();
+                let lost = !on.is_empty() && !self.screens.iter().any(|s| s.0 == on);
+                let q = b.row(if lost { 54.0 } else { 48.0 });
+                b.label(q, "Где катаются", if lost { "Выбранный экран отключён, пока ездят по всем" } else { "" }, 290.0);
+                b.button(Id::Screen, q, 280.0);
+                b.toggle(Id::OnTop, "Поверх всех окон", "Выключи, и машины будут кататься под окнами, по рабочему столу");
                 b.close();
                 b.y += 20.0;
                 b.open();
@@ -416,6 +411,7 @@ impl P {
                 let q = b.row(76.0);
                 b.label(q, "Порулить самому", "Одной машиной управляешь ты, остальные её объезжают. Щёлкни в другое окно, и машина снова поедет сама.", 220.0);
                 b.button(Id::Drive, q, 184.0);
+                b.toggle(Id::Follow, "Ехать за курсором", "Машины гонятся за мышью, маршрут в это время отдыхает");
                 b.close();
                 b.head("Клавиши");
                 b.open();
@@ -433,6 +429,13 @@ impl P {
                         x -= 6.0;
                     }
                 }
+                b.close();
+            }
+            6 => {
+                b.y -= 20.0;
+                b.head("Discord");
+                b.open();
+                b.toggle(Id::Discord, "Показывать в Discord", "Друзья увидят, что у тебя дрифтуют машины и какие именно");
                 b.close();
             }
             _ => {

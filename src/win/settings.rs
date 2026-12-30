@@ -115,7 +115,9 @@ pub fn load() {
             "discord" => SET.discord.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
-            "route" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
+            "way" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
+            // до 0.5.8 маршрутов было десять. Змейки и цветка больше нет, вместо них свободная езда
+            "route" => SET.route.store([0, 1, 2, 3, 0, 4, 0, 5, 6, 7].get(n).copied().unwrap_or(0), Relaxed),
             "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),
             // настройки прошлых версий переводим в ползунки
             "size" => put(SIZE, [72, 100, 142][n.min(2)]),
@@ -139,7 +141,7 @@ pub fn save() {
     t += &format!("look={}\nlamps={}\ndiscord={}\n", SET.look.load(Relaxed), SET.lamps.load(Relaxed) as u8, SET.discord.load(Relaxed) as u8);
     let d = SET.discord_id.lock().unwrap().clone();
     if !d.is_empty() { t += &format!("discord_id={d}\n"); }
-    t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
+    t += &format!("source={}\nway={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
     let m = SET.screen.lock().unwrap().clone();

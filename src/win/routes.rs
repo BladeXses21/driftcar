@@ -13,7 +13,7 @@ fn parts(i: usize, w: f32, h: f32) -> Vec<(Vec<[f32; 2]>, f32)> {
             }
             v
         }
-        MIX => [(3usize, -0.33f32), (6, 0.0), (5, 0.33)].iter().map(|(k, x)| (preview(*k, w * 0.27, h * 0.62), x * w)).collect(),
+        MIX => [(3usize, -0.33f32), (5, 0.0), (4, 0.33)].iter().map(|(k, x)| (preview(*k, w * 0.27, h * 0.62), x * w)).collect(),
         _ => vec![(preview(i, w, h), 0.0)],
     }
 }

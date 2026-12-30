@@ -148,7 +148,7 @@ fn main() {
             let mut list: Vec<(String, usize, usize, usize, u8, bool)> = vec![("одна свободно".into(), 1, 0, 0, 0, false), ("одна за курсором".into(), 1, 0, 0, 1, false), ("одна, рваный курсор".into(), 1, 0, 0, 2, false), ("3 за курсором".into(), 3, 0, 0, 1, false), ("6, рваный курсор".into(), 6, 0, 0, 2, false), ("руками".into(), 1, 0, 0, 3, false), ("руками и ещё 3".into(), 4, 0, 0, 3, false)];
             for p in 1..5 { for n in [3, 6] { list.push((format!("{} x{n}", PLANS[p].0), n, p, 0, 0, false)); } }
             for (n, r) in [(3, 0), (6, 0), (4, 9)] { list.push((format!("Меняются x{n} м{r}"), n, 0, r, 0, false)); }
-            for r in 1..9 { for (n, p) in [(1, 1), (4, 2)] { list.push((format!("{} x{n}", ROUTES[r]), n, p, r, 0, false)); } }
+            for r in 1..driftcar::route::MIX { for (n, p) in [(1, 1), (4, 2)] { list.push((format!("{} x{n}", ROUTES[r]), n, p, r, 0, false)); } }
             for n in [1, 3, 6] { list.push((format!("смена каждые 7 с x{n}"), n, 1, 0, 0, true)); }
             println!("{:<26}|{:^23}|{:^23}|{:^11}|{:^17}|{:^11}|{:^17}|{:>6}|{:>10}|{:>5}|{:>5}", "", "поворот рад/с 95 99 макс", "ускор. рад/с2 95 99 макс", "рывок 95 99", "занос рад/с 95 99 м", "бок с/с2 99", "излом 99 макс, скачок", "дёргов", "занос", "скор", "касан");
             let mut sum = [0.0f32; 11]; let mut cnt = 0.0;
@@ -157,7 +157,7 @@ fn main() {
                 for seed in [11u64, 57, 4242] { let sc = env("SCALE", 64.0); let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }], sc, true, seed); wd.set_count(n); wd.plan = plan; wd.route = route; wd.set_tune(tune);
                     let mut h: Vec<Vec<[f32; 4]>> = vec![vec![]; n]; let mut sw = Rng(seed * 77 + 5);
                     for (fr, f) in feats.iter().enumerate() { let t = fr as f32 * dt;
-                        if switch && fr % 420 == 419 { wd.plan = 1 + (sw.f() * 4.0) as usize % 4; wd.route = (sw.f() * 9.0) as usize % 9; }
+                        if switch && fr % 420 == 419 { wd.plan = 1 + (sw.f() * 4.0) as usize % 4; wd.route = (sw.f() * 7.0) as usize % 7; }
                         if fol == 3 { let mut m = Hands::default(); let t = t % 22.0; match t as u32 { 0..=1 => m.gas = 1.0, 2..=4 => { m.gas = 1.0; m.steer = 1.0 } 5 => { m.steer = -1.0; m.gas = 1.0 } 6..=7 => { m.gas = 1.0; m.steer = -1.0; m.hand = t < 6.5 } 8..=9 => m.brake = 1.0, 10 => { m.brake = 1.0; m.steer = 1.0 } 11..=13 => { m.gas = 1.0; m.steer = 0.6 } 14..=15 => {} _ => { m.gas = 1.0; m.steer = (t * 1.3).sin() } } wd.driver = Some((0, m)); }
                         let c = match fol { 0 | 3 => None, 1 => Some(if t % 16.0 < 7.0 { [600.0 + 90.0 * (t % 16.0), 300.0] } else { [1230.0, 300.0 + 60.0 * (t % 16.0 - 7.0).min(4.0)] }), _ => { // прямая, дуга, стоим, угол, стоим у края
                             let t = t % 40.0; let g = |a: [f32; 2], b: [f32; 2], u: f32| [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
@@ -192,7 +192,7 @@ fn main() {
                 println!("{:<22} маршрут {route} n={n} руками={hands}: {}", PLANS[plan].0, at.map_or("НЕ УСПОКОИЛИСЬ".into(), |t| format!("тихо через {t:.1} с"))); } } }
         }
         "rates" => { // та же езда при разной частоте кадров: ничего не раскачивается
-            for fps in [20.0f32, 30.0, 60.0, 144.0, 240.0] { for (plan, route, n, w) in [(2usize, 0usize, 4usize, 0.5f32), (2, 0, 4, 1.0), (2, 4, 4, 0.5), (1, 0, 1, 0.5)] { let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }], 64.0, true, 57); wd.set_count(n); wd.plan = plan; wd.route = route; wd.set_tune(Tune { weight: w, ..Tune::default() });
+            for fps in [20.0f32, 30.0, 60.0, 144.0, 240.0] { for (plan, route, n, w) in [(2usize, 0usize, 4usize, 0.5f32), (2, 0, 4, 1.0), (2, 3, 4, 0.5), (1, 0, 1, 0.5)] { let mut wd = World::new(vec![Rect { x0: 0.0, y0: 0.0, x1: 1920.0, y1: 1040.0 }], 64.0, true, 57); wd.set_count(n); wd.plan = plan; wd.route = route; wd.set_tune(Tune { weight: w, ..Tune::default() });
                 let (mut f, mut lock, mut r0, mut acc) = (Features { intensity: 0.9, ..Default::default() }, 0.0, 0.0f32, vec![]); let steps = (40.0 * fps) as usize; let mut h0 = 0.0f32;
                 for i in 0..steps { f.beats = (i as f32 / fps * 2.1) as u32; wd.step(1.0 / fps, &f, None); for c in &mut wd.cars { c.skids.clear(); lock += c.locked / n as f32; assert!(c.x.is_finite()); }
                     let h = wd.cars[0].heading(); let r = ((h - h0 + 9.42477).rem_euclid(6.28318) - 3.14159) * fps; if i > 2 { acc.push(((r - r0) * fps).abs()); } h0 = h; r0 = r; }
