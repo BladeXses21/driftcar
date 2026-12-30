@@ -7,6 +7,7 @@
 //! Все длины в единицах s = половина длины машины.
 use crate::audio::Features;
 use crate::car3d::{Pose, KY, KZ};
+use crate::tyre::{Input, TyreCar, TyreTune};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
@@ -99,8 +100,12 @@ pub struct Spark { pub x: f32, pub y: f32, pub px: f32, pub py: f32, vx: f32, vy
 pub struct Skid { pub a: [f32; 2], pub b: [f32; 2], pub w: f32, pub strength: f32 }
 
 /// Руки на руле: газ и тормоз 0..1, руль -1..1 (плюс = вправо), ручник.
+/// raw — тот же руль без сглаживания: у управления на шинах (Sim::tyre) руль плавно крутит сама модель.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool }
+pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool, pub raw: f32,
+    /// Мышка: где рука относительно середины машины, в полудлинах, x вправо, y вниз. None — мышкой не тянут.
+    /// Работает только с управлением на шинах.
+    pub drag: Option<[f32; 2]> }
 
 /// Место в строю: где быть, куда смотреть и как быстро ехать.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +114,7 @@ pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: 
 }
 
 pub struct Sim {
+    pub tyre: Option<TyreTune>, feel: Option<TyreCar>, // ручное управление на шинах; None — прежнее
     pub letgo: bool, // руль уже отпустили, но машина ещё катится назад
     pub hands: Option<Hands>, was_gas: f32, feet: (f32, f32), scrape: f32, rub: (f32, f32), // ведёт человек; доворот вдоль стены
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
@@ -145,7 +151,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            letgo: false, hands: None, was_gas: 0.0, feet: (0.0, 0.0), scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            tyre: None, feel: None, letgo: false, hands: None, was_gas: 0.0, feet: (0.0, 0.0), scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, bend: 0.0, turn: 0.0, pull: 0.0, near: 0.0, evade: (0.0, 1.0), bass: 0.0, shove: [0.0; 2], cap: f32::MAX, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0, enter: 0.0, careful: false,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], home_c: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -664,6 +670,8 @@ impl Sim {
     /// Ведёт человек. Кузов поворачивает руль, а скорость тянется за кузовом настолько, насколько держат шины:
     /// с газом и рулём задняя ось срывается, ручник срывает её сразу.
     fn manual(&mut self, dt: f32, i: f32, h: Hands) {
+        if let Some(t) = self.tyre { return self.manual_tyre(dt, i, h, t); }
+        self.feel = None;
         let (s, tn) = (self.scale, self.tune);
         if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; self.feet = (0.0, 0.0); }
         let mut th = self.phi + self.beta;
@@ -719,6 +727,42 @@ impl Sim {
         self.body(dt, i.max(0.35), (vf - old) * s, s * 7.0, slip, false, false);
         self.steer += (h.steer * 0.62 - self.steer) * lag(dt, 0.09);
         if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
+    }
+    /// Ведёт человек, управление на шинах (tyre.rs). Место, ход и угол живут в Sim, как и раньше,
+    /// поэтому стены, соседи, дым и следы работают без изменений.
+    fn manual_tyre(&mut self, dt: f32, i: f32, h: Hands, t: TyreTune) {
+        let s = self.scale;
+        if self.mode != Mode::Manual { self.set(Mode::Manual, 0.0); self.track = None; self.cur = None; self.feel = None; }
+        let mut c = self.feel.take().unwrap_or_else(|| { let mut c = TyreCar::new(t); c.w = self.omega as f64; c });
+        c.tune = t;
+        // стена доворачивает кузов плавно, как в прежнем управлении
+        self.rub.1 -= dt;
+        self.scrape += (if self.rub.1 > 0.0 { self.rub.0 } else { 0.0 } - self.scrape) * lag(dt, 0.12);
+        let (dir, th) = (self.phi, self.phi + self.beta + self.scrape * dt);
+        let (v, a) = ((self.v / s) as f64, (dir - th) as f64);
+        (c.x, c.y, c.th, c.vx, c.vy) = (0.0, 0.0, th as f64, v * a.cos(), v * a.sin());
+        let old = c.vx as f32;
+        c.step(dt as f64, &Input { gas: h.gas as f64, brake: h.brake as f64, steer: h.raw as f64, hand: h.hand, drag: h.drag.map(|m| [m[0] as f64, m[1] as f64]) });
+        let (vf, vr) = (c.vx as f32, c.vy as f32);
+        let v = vf.hypot(vr);
+        if vf >= 0.0 { self.v = v * s; self.beta = (-vr).atan2(vf); } else { self.v = -v * s; self.beta = vr.atan2(-vf); }
+        if v < 1e-3 { self.v = 0.0; self.beta = 0.0; }
+        self.phi = wrap(c.th as f32 - self.beta);
+        (self.omega, self.yaw, self.bend, self.turn, self.pull) = (c.w as f32, c.w as f32, 0.0, 0.0, 0.0);
+        // сброс газа на скорости: выхлоп хлопает
+        if self.was_gas > 0.5 && h.gas < 0.5 && vf > 5.0 && self.since_pop > 0.5 && self.tune.fire_rate > 0.0 {
+            self.since_pop = 0.0;
+            let p = self.rng.r(0.7, 1.05);
+            self.pops.push((0.05, p));
+            if self.rng.f() < 0.5 { self.pops.push((0.17, p * 0.8)); }
+        }
+        self.was_gas = h.gas;
+        self.mute = true;
+        let slip = self.v > 0.0 && self.beta.abs() > 0.3;
+        self.body(dt, i.max(0.35), (vf - old) * s, s * 7.0, slip, false, false);
+        self.steer = c.wheels as f32;
+        if h.brake > 0.0 && old > 0.1 || h.hand { self.brake += (1.0 - self.brake) * lag(dt, 0.03); }
+        self.feel = Some(c);
     }
     pub fn bang(&mut self) { if self.since_pop > 0.12 { self.since_pop = 0.0; let p = self.rng.r(0.95, 1.35); self.pops.push((0.0, p)); } }
 

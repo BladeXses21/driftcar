@@ -80,7 +80,7 @@ impl Wheel {
         let to = b(down(0x20, VK_RIGHT)) - b(down(0x1e, VK_LEFT));
         let rate = if to == 0.0 || to * self.steer < 0.0 { 9.0 } else { 5.5 };
         self.steer += (to - self.steer).clamp(-rate * dt, rate * dt);
-        Some((CAR.load(Relaxed), Hands { gas: b(down(0x11, VK_UP)), brake: b(down(0x1f, VK_DOWN)), steer: self.steer, hand: GetAsyncKeyState(VK_SPACE.0 as i32) < 0 }))
+        Some((CAR.load(Relaxed), Hands { gas: b(down(0x11, VK_UP)), brake: b(down(0x1f, VK_DOWN)), steer: self.steer, raw: to, drag: None, hand: GetAsyncKeyState(VK_SPACE.0 as i32) < 0 }))
     }
     pub fn bang(&mut self) -> bool { std::mem::take(&mut self.bang) }
 }

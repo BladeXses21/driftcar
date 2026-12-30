@@ -8,3 +8,5 @@ pub mod world;
 pub mod skins;
 pub mod route;
 pub mod glow;
+pub mod tyre;
+pub mod course;
