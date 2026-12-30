@@ -34,7 +34,5 @@ pub fn add(us: u64) {
 pub fn session() -> String { words(NOW.load(Relaxed) / 1_000_000) }
 pub fn total() -> String { words((PAST.load(Relaxed) + NOW.load(Relaxed)) / 1_000_000) }
 
-fn words(s: u64) -> String {
-    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
-    if h > 0 { format!("{h} ч {m} мин") } else if m > 0 { format!("{m} мин {s} с") } else { format!("{s} с") }
-}
+/// До первого часа минуты, дальше только целые часы.
+fn words(s: u64) -> String { if s < 3600 { format!("{} мин", s / 60) } else { format!("{} ч", s / 3600) } }
