@@ -9,10 +9,9 @@ use crate::skins::Look;
 use std::sync::Arc;
 
 const UNIT: f32 = 4.9;       // радиус площадки в полудлинах, на который рассчитана расстановка
-const CAR: [f32; 3] = [-1.45, -0.62, 1.80]; // где стоит машина и куда смотрит: носом вниз, с небольшим наклоном
-// где гуляет человек: вдоль правого борта и перед носом. С места на место идёт только по соседним точкам, так он не задевает машину
-const SPOTS: [[f32; 2]; 6] = [[-0.20, 0.72], [0.10, -1.15], [-1.45, 0.86], [1.25, -0.30], [1.55, 0.74], [0.35, -0.25]];
-const ROADS: [&[usize]; 6] = [&[2, 4, 5, 3], &[5, 3], &[0], &[1, 5, 4, 0], &[0, 3], &[1, 3, 0]];
+const CAR: [f32; 3] = [-1.20, -0.46, 1.80]; // где стоит машина и куда смотрит: носом вниз, с небольшим наклоном
+// человек обходит машину кругом, у самого кузова: насколько далеко от её середины ступни вдоль и поперёк
+const ROUND: [f32; 2] = [1.17, 0.76];
 const TALL: f32 = 1.30;      // рост человека на экране
 const SPEED: f32 = 0.30;     // полудлин в секунду: прогулочный шаг
 const STEP: f32 = 0.46;      // путь за пару шагов
@@ -63,7 +62,7 @@ struct Pose2 { back: bool, step: f32, go: f32, rest: f32, nod: f32 }
 /// Человек сделан из одной картинки: ноги и корпус двигаются отдельно, поэтому шаг плавный на любой частоте кадров.
 struct Man { sides: [Pic; 2], w: usize, h: usize, tall: usize } // tall: с запасом снизу под вынесенную ступню
 const FINE: usize = 2; // сглаживание
-const HIP: f32 = 0.60; const FOOT: f32 = 0.95; const MID: f32 = 0.505;
+const HIP: f32 = 0.60; const FOOT: f32 = 0.95; const MID: [f32; 2] = [0.478, 0.489]; // где просвет между ногами спереди и сзади
 impl Man {
     fn new(h: usize) -> Man {
         let (a, b) = (load(include_bytes!("../assets/stage/front.png")), load(include_bytes!("../assets/stage/back.png")));
@@ -87,7 +86,7 @@ impl Man {
             }
             o
         };
-        let mid = MID * fw / fh;
+        let mid = MID[p.back as usize] * fw / fh;
         let (sn, cs) = p.step.sin_cos();
         let breath = p.rest.sin();
         // вес переходит с ноги на ногу: таз плывёт к опорной ноге, плечи чуть навстречу, голова почти на месте
@@ -135,13 +134,36 @@ impl Man {
         out
     }
 }
+/// Дорожка вокруг машины: точки через равные расстояния и её длина. Прямо вдоль бортов, плавно на углах.
+fn track() -> (Vec<[f32; 2]>, f32) {
+    let (s, c) = CAR[2].sin_cos();
+    let p: Vec<[f32; 2]> = (0..720).map(|i| {
+        let t = i as f32 / 720.0 * std::f32::consts::TAU;
+        let q = |v: f32| v.signum() * v.abs().powf(0.55);
+        let (a, b) = (ROUND[0] * q(t.cos()), ROUND[1] * q(t.sin()));
+        [CAR[0] + a * c - b * s, CAR[1] + a * s + b * c]
+    }).collect();
+    let step = |i: usize| { let (a, b) = (p[i], p[(i + 1) % p.len()]); (b[0] - a[0]).hypot(b[1] - a[1]) };
+    let len: f32 = (0..p.len()).map(step).sum();
+    let (mut out, mut i, mut run) = (vec![], 0, 0.0);
+    const N: usize = 240;
+    for k in 0..N {
+        let d = len * k as f32 / N as f32;
+        while run + step(i) < d && i + 1 < p.len() { run += step(i); i += 1; }
+        let (a, b, u) = (p[i], p[(i + 1) % p.len()], ((d - run) / step(i).max(1e-6)).clamp(0.0, 1.0));
+        out.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+    }
+    (out, len)
+}
+
 /// Плавная волна с задержкой в крайних точках: в них человек на миг замирает, от этого походка мягкая.
 fn cs_side(t: f32) -> f32 { let s = t.sin(); s * (1.5 - 0.5 * s * s) }
 
 pub struct Stage {
     key: [i32; 4], mid: [f32; 2], u: f32, // место на экране и полудлина этой расстановки
     circle: Shot, car: Shot, shade: Shot, man: Man, shot: Shot,
-    at: [f32; 2], spot: usize, wait: f32, v: f32, pose: Pose2, was: Option<Pose2>, beats: u32, shown: f32, rng: Rng,
+    path: (Vec<[f32; 2]>, f32), run: f32, left: f32, way: f32, // дорожка вокруг машины, где он на ней, сколько ещё идти и в какую сторону
+    at: [f32; 2], wait: f32, v: f32, pose: Pose2, was: Option<Pose2>, beats: u32, shown: f32, rng: Rng,
 }
 impl Stage {
     /// place: середина в точках экрана, радиус площадки, полудлина машин.
@@ -161,8 +183,9 @@ impl Stage {
         let shade = (0..sw * sh).map(|i| { let (x, y) = (((i % sw) as f32 + 0.5) / sw as f32 * 2.0 - 1.0, ((i / sw) as f32 + 0.5) / sh as f32 * 2.0 - 1.0); (((1.0 - x * x - y * y).max(0.0) * 110.0) as u32) << 24 }).collect();
         let pose = Pose2 { back: false, step: 0.0, go: 0.0, rest: 0.0, nod: 0.0 };
         let shot = Shot { w: man.w as i32, h: man.tall as i32, px: Arc::new(man.draw(pose)) };
+        let path = track();
         Stage { key: Self::key(place), mid: [cx, cy], u, circle, car, shade: Shot { w: sw as i32, h: sh as i32, px: Arc::new(shade) }, man, shot,
-            at: SPOTS[0], spot: 0, wait: 1.2, v: 0.0, pose, was: None, beats: 0, shown: 0.0, rng: Rng(0x9e3779b97f4a7c15) }
+            at: path.0[0], path, run: 0.0, left: 0.0, way: 1.0, wait: 1.2, v: 0.0, pose, was: None, beats: 0, shown: 0.0, rng: Rng(0x9e3779b97f4a7c15) }
     }
     fn key(p: [f32; 4]) -> [i32; 4] { [p[0] as i32, p[1] as i32, p[2] as i32, (p[3] * 10.0) as i32] }
     pub fn fits(&self, place: [f32; 4]) -> bool { self.key == Self::key(place) }
@@ -172,9 +195,7 @@ impl Stage {
     /// on: маршрут ещё выбран. Без музыки человек стоит, под музыку прогуливается, а стоя кивает в такт.
     pub fn step(&mut self, dt: f32, f: &Features, on: bool) {
         self.shown = (self.shown + if on { dt / 0.7 } else { -dt / 0.4 }).clamp(0.0, 1.0);
-        let to = SPOTS[self.spot];
-        let (dx, dy) = (to[0] - self.at[0], to[1] - self.at[1]);
-        let d = dx.hypot(dy);
+        let d = self.left;
         if f.beats != self.beats { self.beats = f.beats; if self.v < 0.02 { self.pose.nod = 1.0; } }
         self.pose.nod *= (-dt / 0.13).exp();
         if self.pose.nod < 0.01 { self.pose.nod = 0.0; }
@@ -182,9 +203,16 @@ impl Stage {
         let want = if d < 0.01 || f.silent { 0.0 } else { SPEED.min((d * 0.5).sqrt() * 0.75).max(0.03) };
         self.v += (want - self.v) * (1.0 - (-dt / 0.30).exp());
         if self.v < 0.004 && want == 0.0 { self.v = 0.0; }
-        if d > 0.0 && self.v > 0.0 { let k = (self.v * dt / d).min(1.0); self.at[0] += dx * k; self.at[1] += dy * k; }
-        // лицом к нам или спиной: по тому, куда идёт
-        if d > 0.05 && dy.abs() > dx.abs() * 0.45 { self.pose.back = dy < 0.0; } else if d > 0.05 { self.pose.back = false; }
+        if d > 0.0 && self.v > 0.0 { let k = (self.v * dt).min(d); self.left -= k; self.run = (self.run + k * self.way).rem_euclid(self.path.1); }
+        let n = self.path.0.len();
+        let spot = |r: f32| { let q = r.rem_euclid(self.path.1) / self.path.1 * n as f32; let (i, u) = (q as usize % n, q.fract()); let (a, b) = (self.path.0[i], self.path.0[(i + 1) % n]); [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u] };
+        self.at = spot(self.run);
+        // вверх идёт спиной к нам, вниз и поперёк лицом. Между ними запас, чтобы не вертелся на углах
+        if d > 0.05 {
+            let (a, b) = (spot(self.run - 0.06 * self.way), spot(self.run + 0.12 * self.way));
+            let up = -(b[1] - a[1]) / (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-4);
+            if up > 0.60 { self.pose.back = true; } else if up < 0.35 { self.pose.back = false; }
+        }
         self.pose.go += ((self.v / SPEED).min(1.0).powf(0.6) - self.pose.go) * (1.0 - (-dt / 0.18).exp());
         if self.pose.go < 0.01 { self.pose.go = 0.0; }
         self.pose.step = (self.pose.step + self.v.max(0.10 * self.pose.go) * dt / STEP * std::f32::consts::TAU) % std::f32::consts::TAU;
@@ -193,9 +221,10 @@ impl Stage {
         if d < 0.01 {
             self.wait -= dt;
             if self.wait <= 0.0 {
-                let r = ROADS[self.spot];
-                self.spot = r[(self.rng.f() * r.len() as f32) as usize % r.len()];
-                self.wait = if self.rng.f() < 0.35 { 0.05 } else { self.rng.r(1.6, 4.5) };
+                // чаще всего идёт дальше по кругу, изредка разворачивается
+                if self.rng.f() < 0.18 { self.way = -self.way; }
+                self.left = self.path.1 * self.rng.r(0.35, 1.15);
+                self.wait = self.rng.r(1.8, 4.5);
             }
         }
     }
@@ -213,6 +242,6 @@ impl Stage {
             self.shot.px = Arc::new(self.man.draw(p));
         }
         let (x, y, m) = (cx + self.at[0] * u, cy + self.at[1] * u, &self.shot);
-        vec![c(&self.circle, cx, cy), c(&self.car, cx + CAR[0] * u, cy + CAR[1] * u), c(&self.shade, x, y - self.man.h as f32 * 0.02), m.at(x - m.w as f32 * MID, y - self.man.h as f32 * 0.93, a)]
+        vec![c(&self.circle, cx, cy), c(&self.car, cx + CAR[0] * u, cy + CAR[1] * u), c(&self.shade, x, y - self.man.h as f32 * 0.02), m.at(x - m.w as f32 * MID[self.pose.back as usize], y - self.man.h as f32 * 0.93, a)]
     }
 }
