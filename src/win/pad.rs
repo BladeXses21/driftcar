@@ -30,12 +30,12 @@ fn xbox(g: &XINPUT_GAMEPAD) -> Pad {
         hand: on(XINPUT_GAMEPAD_A), bang: on(XINPUT_GAMEPAD_X), lamps: on(XINPUT_GAMEPAD_Y), next: on(XINPUT_GAMEPAD_RIGHT_SHOULDER),
     }
 }
-/// DualShock 4 и DualSense: курки на осях U и V, кнопки по порядку квадрат, крестик, круг, треугольник, L1, R1.
+/// DualShock 4 и DualSense: R2 на оси U, L2 на V (Windows меняет их местами: Ry это U, Rx это V), кнопки по порядку квадрат, крестик, круг, треугольник, L1, R1.
 fn sony(i: &JOYINFOEX, c: &JOYCAPSW) -> Pad {
     let part = |v: u32, a: u32, b: u32| (v.saturating_sub(a)) as f32 / b.saturating_sub(a).max(1) as f32;
     let on = |n: u32| i.dwButtons & 1 << n != 0;
     Pad {
-        gas: trigger(part(i.dwVpos, c.wVmin, c.wVmax)), brake: trigger(part(i.dwUpos, c.wUmin, c.wUmax)), steer: stick(part(i.dwXpos, c.wXmin, c.wXmax) * 2.0 - 1.0),
+        gas: trigger(part(i.dwUpos, c.wUmin, c.wUmax)), brake: trigger(part(i.dwVpos, c.wVmin, c.wVmax)), steer: stick(part(i.dwXpos, c.wXmin, c.wXmax) * 2.0 - 1.0),
         hand: on(1), bang: on(0), lamps: on(3), next: on(5),
     }
 }
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn sony_layout() {
         let c = JOYCAPSW { wXmax: 65535, wUmax: 65535, wVmax: 65535, ..Default::default() };
-        let j = JOYINFOEX { dwXpos: 65535, dwUpos: 0, dwVpos: 65535, dwButtons: 0b1010, ..Default::default() };
+        let j = JOYINFOEX { dwXpos: 65535, dwUpos: 65535, dwVpos: 0, dwButtons: 0b1010, ..Default::default() };
         assert_eq!(sony(&j, &c), Pad { gas: 1.0, steer: 1.0, hand: true, lamps: true, ..Default::default() });
         assert_eq!(sony(&JOYINFOEX { dwXpos: 32767, ..Default::default() }, &c), Pad::default());
     }
