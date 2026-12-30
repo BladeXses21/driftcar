@@ -625,7 +625,7 @@ impl P {
         let th = self.th;
         self.cv.rect(q, 8.0, back);
         self.cur = *q;
-        let on = match id { Id::Cars(_) => SET.vals[CARS].load(Relaxed).max(1) as usize - 1, Id::Look(_) => SET.look.load(Relaxed), _ => SET.source.load(Relaxed) };
+        let on = match id { Id::Cars(_) => SET.vals[CARS].load(Relaxed).max(1) as usize - 1, Id::Look(_) => SET.look.load(Relaxed), Id::Level(_) => SET.level.load(Relaxed), _ => SET.source.load(Relaxed) };
         let at = self.an(id, 9, on as f32, 200.0);
         let one = q.w / n as f32;
         let pill = r(q.x + one * at + 2.0, q.y + 2.0, one - 4.0, q.h - 4.0);
