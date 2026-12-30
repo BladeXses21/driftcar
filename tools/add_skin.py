@@ -12,6 +12,7 @@ p.add_argument('--nose', choices=['down', 'up', 'left', 'right'], default='down'
 p.add_argument('--hole', action='append', default=[], metavar='X0,Y0,X1,Y1', help='сквозной просвет, например под антикрылом')
 p.add_argument('--edge', type=float, default=13, help='яркость, ниже которой это уже чёрный контур машины: 13, если тень вокруг густая, 27, если контур светлее')
 p.add_argument('--gap', type=int, default=3, help='щели в контуре уже этого числа точек считаются закрытыми')
+p.add_argument('--grey', action='store_true', help='машина или антикрыло серые: фоном считается только явно зелёное и песочное')
 p.add_argument('--preview', help='куда положить картинку для проверки')
 o = p.parse_args()
 assert re.fullmatch(r'[a-z0-9_]{1,40}', o.key), 'ключ: латинские буквы, цифры и _'
@@ -22,6 +23,9 @@ a = np.array(im.convert('RGBA')).astype(np.float32)
 if a[..., 3].min() > 250:  # фон непрозрачный: зеленоватый вокруг чёрного контура машины
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     ground = ((g >= b - 2) & (r < g + 14) & (a[..., :3].max(2) > o.edge)).astype(np.uint8)
+    if o.grey:
+        m = [cv2.GaussianBlur(q, (0, 0), 1.5) for q in (r, g, b)]  # без крапинок
+        ground &= ((m[1] - m[0] > np.maximum(2, m[1] * 0.07)) | (m[1] - m[2] > np.maximum(4, m[1] * 0.10))).astype(np.uint8)
     ground = cv2.morphologyEx(ground, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     wide = cv2.morphologyEx(ground, cv2.MORPH_OPEN, np.ones((o.gap, o.gap), np.uint8))  # в щели контура фон не затекает
     _, l = cv2.connectedComponents(wide, connectivity=4)
