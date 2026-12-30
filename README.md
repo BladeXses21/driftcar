@@ -4,13 +4,7 @@
 
 [![Скачать DriftCar для Windows](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_DriftCar-%D0%B4%D0%BB%D1%8F_Windows-2ea44f?style=for-the-badge)](https://github.com/BogRati0ne/driftcar/releases/latest/download/DriftCar.exe)
 
-**[Скачать DriftCar.exe](https://github.com/BogRati0ne/driftcar/releases/latest/download/DriftCar.exe)**: всегда последняя версия, Windows 10/11, 64 бита, установка не нужна. Прошлые версии и список изменений: [все выпуски](https://github.com/BogRati0ne/driftcar/releases).
-
 [![DriftCar: машины дрифтуют по рабочему столу, неон и дрифт-трасса](docs/promo.gif)](https://github.com/BogRati0ne/driftcar/blob/main/docs/promo.mp4)
-
-**[▶ Смотреть ролик со звуком, 34 секунды](https://github.com/BogRati0ne/driftcar/blob/main/docs/promo.mp4)**
-
-![Шесть машин с неоном и фарами едут каруселью](docs/carousel.jpg)
 
 ## Как запустить
 
