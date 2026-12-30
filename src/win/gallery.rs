@@ -75,9 +75,11 @@ impl Gallery {
         }
     }
 }
-/// Машинка, которая боком наматывает круги вокруг названия и не выходит из заноса. Берёт первый выбранный скин.
+struct Lapper { back: f32, show: f32 } // насколько отстаёт от первой (доля круга) и насколько уже проявилась
+/// Машинки, которые боком наматывают круги вокруг названия и не выходят из заноса. Их столько же, сколько на экране,
+/// и скины те же, в том же порядке.
 #[derive(Default)]
-pub struct Lap { rev: u32, art: Option<Art>, go: f32, last: f32, road: Vec<[f32; 2]>, len: f32 }
+pub struct Lap { rev: u32, arts: Vec<Art>, cars: Vec<Lapper>, go: f32, last: f32, road: Vec<[f32; 2]>, len: f32, haze: Vec<f32> }
 impl Lap {
     /// Овал вокруг начала координат, точки через равные расстояния. Прямых нет: машина всё время в повороте.
     fn lay(&mut self, a: f32, b: f32) {
@@ -98,38 +100,81 @@ impl Lap {
         let (a, b, back, fore) = (g(4), g(5), g(0), g(9));
         ([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], (fore[1] - back[1]).atan2(fore[0] - back[0]))
     }
-    pub fn draw(&mut self, cv: &mut Canvas, th: &Theme, q: &R, t: f32, ride: bool) {
+    pub fn draw(&mut self, cv: &mut Canvas, th: &Theme, q: &R, n: usize, t: f32, ride: bool) {
         const V: f32 = 62.0; // точек в секунду
         const SLIP: f32 = 0.96; // 55 градусов: круче машину уже развернуло бы
         const SIZE: f32 = 11.5;
         const STEP: f32 = 2.3;
-        const PUFFS: f32 = 48.0;
         let rev = settings::SET.skins_rev.load(std::sync::atomic::Ordering::Relaxed);
-        if self.rev != rev { self.rev = rev; self.art = settings::skins().first().map(|s| Art::new(*s)); }
+        if self.rev != rev { self.rev = rev; self.arts = settings::skins().into_iter().take(6).map(Art::new).collect(); }
         if self.road.is_empty() { self.lay(q.w / 2.0, q.h / 2.0); }
-        if ride { self.go += (t - self.last).clamp(0.0, 0.06) * V; }
+        if self.arts.is_empty() { return; }
+        let dt = (t - self.last).clamp(0.0, 0.06);
         self.last = t;
-        let (cx, cy) = (q.cx(), q.cy());
-        // дым остаётся там, где буксовали задние колёса, распушается и тает
-        let c = if th.dark { hex(0xDDE3EA) } else { hex(0x8E98A3) };
-        let first = (self.go / STEP).floor();
-        for k in (0..PUFFS as i32).rev() {
-            let n = first - k as f32;
-            if n < 0.0 { continue; }
-            let age = (self.go - n * STEP) / (PUFFS * STEP);
-            let (p, d) = self.at(n * STEP);
-            let (sn, cs) = (d + SLIP).sin_cos();
-            let j = (n * 2.4).sin() * 1.4;
-            let r = 3.0 + 4.0 * age.sqrt();
-            cv.pool(cx + p[0] - cs * SIZE * 0.66 - sn * j, cy + p[1] - sn * SIZE * 0.66 + cs * j, r * 1.5, r * 1.5, c.a(0.36 * (1.0 - age).max(0.0).powf(1.4)));
+        if ride { self.go += dt * V; }
+        // число машин поменяли: новые отделяются от последней, лишние тают, остальные плавно расступаются
+        let fresh = self.cars.is_empty();
+        while self.cars.len() < n { let b = self.cars.last().map_or(0.0, |c| c.back); self.cars.push(Lapper { back: b, show: 0.0 }); }
+        let ease = if fresh || !ride { 1.0 } else { 1.0 - (-dt * 3.2).exp() };
+        for (i, c) in self.cars.iter_mut().enumerate() {
+            if i < n { c.back += (i as f32 / n as f32 - c.back) * ease; }
+            c.show += ((i < n) as u8 as f32 - c.show) * ease;
         }
-        let (p, d) = self.at(self.go);
-        let Some(art) = &mut self.art else { return };
-        let (x, y) = (cx + p[0], cy + p[1]);
-        art.draw(SIZE * cv.k, d + SLIP);
-        let s = &art.sprite;
-        if th.dark { cv.pool(x, y, SIZE * 1.25, SIZE * 1.25, hex(0xFFFFFF).a(0.12)); } // тёмным машинам нужен свет
-        cv.shade(x, y, s.size as i32, &s.shadow, 0.35);
-        cv.image(x, y, s.size as i32, &s.argb, 1.0);
+        self.cars.retain(|c| c.show > 0.02);
+
+        let (cx, cy) = (q.cx(), q.cy());
+        // дым остаётся там, где буксовали задние колёса, распушается и тает. Хвост не достаёт до машины сзади
+        let c = if th.dark { hex(0xDDE3EA) } else { hex(0x8E98A3) };
+        // весь дым копится в одном слое и ложится одним проходом: так в разы дешевле, чем клуб за клубом
+        let zone = q.grow(24.0);
+        let z = cv.snap(&zone);
+        let (w, h) = ((z[2] - z[0]) as usize, (z[3] - z[1]) as usize);
+        self.haze.clear(); self.haze.resize(w * h, 0.0);
+        let mut haze = std::mem::take(&mut self.haze);
+        let k = cv.k;
+        let mut puff = |x: f32, y: f32, r: f32, a: f32| {
+            let (x, y, r) = (x * k - z[0] as f32, y * k - z[1] as f32, r * k);
+            let (x0, x1) = ((x - r).max(0.0) as usize, ((x + r + 1.0).max(0.0) as usize).min(w));
+            let (y0, y1) = ((y - r).max(0.0) as usize, ((y + r + 1.0).max(0.0) as usize).min(h));
+            if x0 >= x1 { return; }
+            let f = 1.0 / (r * r);
+            for py in y0..y1 {
+                let dy = py as f32 + 0.5 - y;
+                for (i, v) in haze[py * w + x0..py * w + x1].iter_mut().enumerate() {
+                    let dx = (x0 + i) as f32 + 0.5 - x;
+                    let t = (1.0 - (dx * dx + dy * dy) * f).max(0.0);
+                    *v += a * t * t;
+                }
+            }
+        };
+        let tail = 110.0f32.min(self.len / n as f32 - 8.0);
+        for car in &self.cars {
+            let go = self.go + (1.0 - car.back) * self.len;
+            let first = (go / STEP).floor();
+            for k in (0..(tail / STEP) as i32).rev() {
+                let s = (first - k as f32) * STEP;
+                if s < (1.0 - car.back) * self.len { continue; } // только что тронулась
+                let age = (go - s) / tail;
+                let (p, d) = self.at(s);
+                let (sn, cs) = (d + SLIP).sin_cos();
+                let j = (s * 1.04).sin() * 1.4;
+                let r = 3.0 + 4.0 * age.sqrt() * (tail / 110.0).sqrt();
+                puff(cx + p[0] - cs * SIZE * 0.66 - sn * j, cy + p[1] - sn * SIZE * 0.66 + cs * j, r * 1.4, 0.36 * car.show * (1.0 - age).max(0.0).powf(1.4));
+            }
+        }
+        let col = c.c;
+        cv.light(&zone, z[0] as f32 / k, z[1] as f32 / k, |x, y| { let v = haze.get(y as usize * w + x as usize).copied().unwrap_or(0.0); (col, v / (1.0 + v)) });
+        self.haze = haze;
+        for i in 0..self.cars.len() {
+            let (show, (p, d)) = (self.cars[i].show, self.at(self.go + (1.0 - self.cars[i].back) * self.len));
+            let (x, y) = (cx + p[0], cy + p[1]);
+            let k = i % self.arts.len();
+            let art = &mut self.arts[k];
+            art.draw(SIZE * cv.k, d + SLIP);
+            let s = &art.sprite;
+            if th.dark { cv.pool(x, y, SIZE * 1.25, SIZE * 1.25, hex(0xFFFFFF).a(0.12 * show)); } // тёмным машинам нужен свет
+            cv.shade(x, y, s.size as i32, &s.shadow, 0.35 * show);
+            cv.image(x, y, s.size as i32, &s.argb, show);
+        }
     }
 }

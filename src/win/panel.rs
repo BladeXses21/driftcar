@@ -517,7 +517,7 @@ impl P {
             text::put(&mut self.cv, F::Strong, "DriftCar", &r(0.0, 27.0, SIDE - 1.0, 20.0), 0.5, th.text);
             text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(0.0, 45.0, SIDE - 1.0, 18.0), 0.5, th.dim);
             let ride = self.active && !self.still;
-            self.lap.draw(&mut self.cv, &th, &r(26.0, 15.0, SIDE - 53.0, 62.0), self.t, ride);
+            self.lap.draw(&mut self.cv, &th, &r(26.0, 15.0, SIDE - 53.0, 62.0), settings::SET.vals[settings::CARS].load(Relaxed).max(1) as usize, self.t, ride);
             if ride { self.live.push(top); }
         }
         let look = self.look();
