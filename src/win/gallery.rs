@@ -75,65 +75,61 @@ impl Gallery {
         }
     }
 }
-/// Машинка, которая наматывает круги вокруг названия. Берёт первый выбранный скин.
+/// Машинка, которая боком наматывает круги вокруг названия и не выходит из заноса. Берёт первый выбранный скин.
 #[derive(Default)]
-pub struct Lap { rev: u32, art: Option<Art>, go: f32, last: f32 }
+pub struct Lap { rev: u32, art: Option<Art>, go: f32, last: f32, road: Vec<[f32; 2]>, len: f32 }
 impl Lap {
-    /// Точка дорожки (прямоугольник с круглыми углами) в `s` точках от начала: место, направление, крутизна поворота.
-    fn at(q: &R, rad: f32, s: f32) -> ([f32; 2], f32, f32) {
-        use std::f32::consts::FRAC_PI_2 as Q;
-        let (a, b, c) = (q.w - rad * 2.0, q.h - rad * 2.0, Q * rad);
-        let mut s = s.rem_euclid((a + b + c * 2.0) * 2.0);
-        // по часовой стрелке: верх, правый борт, низ, левый борт
-        for (k, (x, y, l)) in [(q.x + rad, q.y, a), (q.right(), q.y + rad, b), (q.right() - rad, q.bottom(), a), (q.x, q.bottom() - rad, b)].into_iter().enumerate() {
-            let d = Q * k as f32;
-            let (sn, cs) = d.sin_cos();
-            if s < l { return ([x + cs * s, y + sn * s], d, 0.0); }
-            s -= l;
-            if s < c {
-                let t = s / rad;
-                let (ox, oy) = (x + cs * l - sn * rad, y + sn * l + cs * rad); // середина поворота
-                let (sn, cs) = (d + t).sin_cos();
-                return ([ox + sn * rad, oy - cs * rad], d + t, 1.0);
-            }
-            s -= c;
-        }
-        ([q.x + rad, q.y], 0.0, 0.0)
+    /// Овал вокруг начала координат, точки через равные расстояния. Прямых нет: машина всё время в повороте.
+    fn lay(&mut self, a: f32, b: f32) {
+        const N: usize = 240;
+        let at = |i: usize| { let (sn, cs) = (i as f32 / 2048.0 * std::f32::consts::TAU).sin_cos(); let p = |v: f32| v.signum() * v.abs().powf(0.84); [a * p(cs), b * p(sn)] };
+        let mut sum = vec![0.0f32];
+        for i in 1..=2048 { let (p, q) = (at(i - 1), at(i)); sum.push(sum[i - 1] + (q[0] - p[0]).hypot(q[1] - p[1])); }
+        self.len = sum[2048];
+        let mut i = 0;
+        self.road = (0..N).map(|k| { let s = self.len * k as f32 / N as f32; while sum[i + 1] < s { i += 1; } at(i) }).collect();
     }
-    /// Занос: в поворот ставит боком заранее и отпускает плавно.
-    fn slip(q: &R, rad: f32, s: f32) -> f32 { (0..9).map(|i| Self::at(q, rad, s - 13.0 + 3.5 * i as f32).2).sum::<f32>() / 9.0 }
-
-    pub fn draw(&mut self, cv: &mut Canvas, th: &Theme, q: &R, rad: f32, t: f32, ride: bool) {
+    /// Место и направление езды в `s` точках от начала.
+    fn at(&self, s: f32) -> ([f32; 2], f32) {
+        let n = self.road.len();
+        let u = (s / self.len).rem_euclid(1.0) * n as f32;
+        let (i, f) = (u as usize % n, u.fract());
+        let g = |k: usize| self.road[(i + n + k - 4) % n];
+        let (a, b, back, fore) = (g(4), g(5), g(0), g(9));
+        ([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], (fore[1] - back[1]).atan2(fore[0] - back[0]))
+    }
+    pub fn draw(&mut self, cv: &mut Canvas, th: &Theme, q: &R, t: f32, ride: bool) {
+        const V: f32 = 62.0; // точек в секунду
+        const SLIP: f32 = 0.96; // 55 градусов: круче машину уже развернуло бы
+        const SIZE: f32 = 11.5;
+        const STEP: f32 = 2.3;
+        const PUFFS: f32 = 48.0;
         let rev = settings::SET.skins_rev.load(std::sync::atomic::Ordering::Relaxed);
         if self.rev != rev { self.rev = rev; self.art = settings::skins().first().map(|s| Art::new(*s)); }
-        const V: f32 = 62.0; // точек в секунду
+        if self.road.is_empty() { self.lay(q.w / 2.0, q.h / 2.0); }
         if ride { self.go += (t - self.last).clamp(0.0, 0.06) * V; }
         self.last = t;
-        // дым остаётся там, где машину несло боком, и тает
-        if ride {
-            const STEP: f32 = 3.0;
-            let first = (self.go / STEP).floor();
-            for k in (2..26).rev() {
-                let n = first - k as f32;
-                let s = n * STEP;
-                if s < 0.0 { continue; }
-                let f = Self::slip(q, rad, s);
-                if f < 0.12 { continue; }
-                let age = (self.go - s) / (26.0 * STEP);
-                let (p, d, _) = Self::at(q, rad, s - 6.0);
-                let j = (n * 2.4).sin() * 1.3;
-                let r = 1.8 + 4.2 * age.sqrt();
-                let c = if th.dark { hex(0xDDE3EA) } else { hex(0x8E98A3) };
-                cv.pool(p[0] + d.sin() * (2.0 - j) , p[1] - d.cos() * (2.0 - j), r * 1.5, r * 1.5, c.a(0.46 * f * (1.0 - age).max(0.0).powf(1.3)));
-            }
+        let (cx, cy) = (q.cx(), q.cy());
+        // дым остаётся там, где буксовали задние колёса, распушается и тает
+        let c = if th.dark { hex(0xDDE3EA) } else { hex(0x8E98A3) };
+        let first = (self.go / STEP).floor();
+        for k in (0..PUFFS as i32).rev() {
+            let n = first - k as f32;
+            if n < 0.0 { continue; }
+            let age = (self.go - n * STEP) / (PUFFS * STEP);
+            let (p, d) = self.at(n * STEP);
+            let (sn, cs) = (d + SLIP).sin_cos();
+            let j = (n * 2.4).sin() * 1.4;
+            let r = 3.0 + 4.0 * age.sqrt();
+            cv.pool(cx + p[0] - cs * SIZE * 0.66 - sn * j, cy + p[1] - sn * SIZE * 0.66 + cs * j, r * 1.5, r * 1.5, c.a(0.36 * (1.0 - age).max(0.0).powf(1.4)));
         }
+        let (p, d) = self.at(self.go);
         let Some(art) = &mut self.art else { return };
-        let (p, d, _) = Self::at(q, rad, self.go);
-        let size = 12.0;
-        art.draw(size * cv.k, d + 0.55 * Self::slip(q, rad, self.go));
+        let (x, y) = (cx + p[0], cy + p[1]);
+        art.draw(SIZE * cv.k, d + SLIP);
         let s = &art.sprite;
-        if th.dark { cv.pool(p[0], p[1], size * 1.25, size * 1.25, hex(0xFFFFFF).a(0.12)); } // тёмным машинам нужен свет
-        cv.shade(p[0], p[1], s.size as i32, &s.shadow, 0.35);
-        cv.image(p[0], p[1], s.size as i32, &s.argb, 1.0);
+        if th.dark { cv.pool(x, y, SIZE * 1.25, SIZE * 1.25, hex(0xFFFFFF).a(0.12)); } // тёмным машинам нужен свет
+        cv.shade(x, y, s.size as i32, &s.shadow, 0.35);
+        cv.image(x, y, s.size as i32, &s.argb, 1.0);
     }
 }

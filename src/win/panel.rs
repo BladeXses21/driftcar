@@ -31,7 +31,7 @@ const NOTES: [&str; 13] = ["", "Насколько музыка их завод�
     "", "", "", "", "Как часто стреляет выхлоп", "", "Сколько места между машинами"];
 
 const SIDE: f32 = 204.0; // ширина боковой панели
-const SIDE_TOP: f32 = 86.0; // над разделами: название и машинка вокруг него
+const SIDE_TOP: f32 = 96.0; // над разделами: название и машинка вокруг него
 const HEAD: f32 = 60.0; // место под заголовок страницы
 const PAD: f32 = 24.0;
 const FOOT: f32 = 78.0; // полоса неона под скинами
@@ -514,10 +514,10 @@ impl P {
         // машинка наматывает круги вокруг названия; окно неактивно, она ждёт
         let top = r(0.0, 0.0, SIDE - 1.0, SIDE_TOP - 1.0);
         if self.cv.sees(&top) {
-            text::put(&mut self.cv, F::Strong, "DriftCar", &r(0.0, 23.0, SIDE - 1.0, 20.0), 0.5, th.text);
-            text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(0.0, 42.0, SIDE - 1.0, 18.0), 0.5, th.dim);
+            text::put(&mut self.cv, F::Strong, "DriftCar", &r(0.0, 27.0, SIDE - 1.0, 20.0), 0.5, th.text);
+            text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(0.0, 45.0, SIDE - 1.0, 18.0), 0.5, th.dim);
             let ride = self.active && !self.still;
-            self.lap.draw(&mut self.cv, &th, &r(27.0, 15.0, SIDE - 55.0, 54.0), 25.0, self.t, ride);
+            self.lap.draw(&mut self.cv, &th, &r(26.0, 15.0, SIDE - 53.0, 62.0), self.t, ride);
             if ride { self.live.push(top); }
         }
         let look = self.look();
