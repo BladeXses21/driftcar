@@ -130,8 +130,13 @@ impl Board {
             if g.run.chain > 1 { row.push(part(F::Title, 1.0, format!("×{}", g.run.chain), GOLD)); }
             let mouse = if class == Class::Mouse { " мышкой" } else { "" };
             if record { row.push(part(F::Strong, 1.0, format!("Новый рекорд{mouse}!"), GOLD)); }
-            else if best > 0 { row.push(part(F::Body, 1.0, format!("Рекорд{mouse} {}", number(best)), WHITE.a(0.72))); }
+            else if !hint { row.push(part(F::Body, 1.0, if best > 0 { format!("Рекорд{mouse} {}", number(best)) } else { format!("Рекорда{mouse} ещё нет") }, WHITE.a(0.72))); }
             let mut rows = vec![row];
+            // до старта видно всё, что записано на этой сложности: чем поедут, ещё неизвестно
+            if hint {
+                let say = |c| { let v = self::best(g.level, c); if v > 0 { number(v) } else { "нет".into() } };
+                rows.push(vec![part(F::Strong, 1.0, LEVELS[g.level].name, WHITE), part(F::Body, 1.0, format!("Рекорды: клавиатура и геймпад {}, мышка {}", say(Class::Wheel), say(Class::Mouse)), WHITE.a(0.85))]);
+            }
             if hint { rows.push(vec![part(F::Small, 1.0, match pad::kind() {
                 pad::XBOX => "Menu: заново    B: другая трасса    View: свободно    Esc: выйти",
                 pad::SONY => "Options: заново    Круг: другая трасса    Share: свободно    Esc: выйти",

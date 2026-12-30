@@ -160,12 +160,13 @@ unsafe fn dress(win: HWND, th: &Theme, k: f32) {
 /// Слепок настроек: по нему видно, что их поменяли не здесь.
 fn snapshot() -> Vec<u32> {
     let b = |v: &std::sync::atomic::AtomicBool| v.load(Relaxed) as u32;
-    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), b(&SET.track), SET.level.load(Relaxed) as u32, best(0) as u32, best(1) as u32, pad::kind(), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
+    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), b(&SET.track), SET.level.load(Relaxed) as u32, pad::kind(), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
     v.extend(SET.vals.iter().map(|a| a.load(Relaxed)));
+    for l in 0..LEVELS.len() { v.extend([best(l, 0) as u32, best(l, 1) as u32]); }
     v
 }
-/// Рекорд на выбранной сложности: 0 клавиатура и геймпад, 1 мышка.
-fn best(class: usize) -> i64 { super::score::best(SET.level.load(Relaxed), if class == 0 { Class::Wheel } else { Class::Mouse }) }
+/// Рекорд. class: 0 клавиатура и геймпад, 1 мышка.
+fn best(level: usize, class: usize) -> i64 { super::score::best(level, if class == 0 { Class::Wheel } else { Class::Mouse }) }
 fn shown(i: usize) -> String { let v = SET.vals[i].load(Relaxed); if v == 0 { "нет".into() } else { format!("{v}{}", SLIDERS[i].unit) } }
 
 /// Сборка страницы сверху вниз.
@@ -446,11 +447,17 @@ impl P {
                 b.label(q, "Сложность", "", 320.0);
                 b.seg(q, 300.0, &LEVELS.map(|l| l.name.to_string()), Id::Level);
                 b.slider(ROAD);
-                for (i, n) in ["Рекорд с клавиатуры и геймпада", "Рекорд мышкой"].into_iter().enumerate() {
-                    let q = b.row(46.0);
-                    b.label(q, n, "", 200.0);
-                    let v = best(i);
-                    b.text(F::Strong, &if v > 0 { super::score::number(v) } else { "ещё нет".into() }, r(q.right() - 196.0, q.y, 180.0, q.h), 1.0, v == 0);
+                b.close();
+                b.head("Рекорды за всё время");
+                b.open();
+                let col = |q: &R, i: usize| r(q.right() - [376.0, 176.0][i], q.y, 160.0, q.h);
+                let q = b.row(38.0);
+                b.text(F::Small, "Сложность", r(q.x + 16.0, q.y, 160.0, q.h), 0.0, true);
+                for (i, n) in ["Клавиатура, геймпад", "Мышка"].into_iter().enumerate() { b.text(F::Small, n, col(&q, i), 1.0, true); }
+                for (n, l) in LEVELS.iter().enumerate() {
+                    let q = b.row(44.0);
+                    b.label(q, l.name, "", 400.0);
+                    for i in 0..2 { let v = best(n, i); b.text(F::Strong, &if v > 0 { super::score::number(v) } else { "нет".into() }, col(&q, i), 1.0, v == 0); }
                 }
                 b.close();
                 b.head("Клавиши");
