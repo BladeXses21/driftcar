@@ -269,7 +269,7 @@ impl Scene {
 
 /// Машину тянут мышкой: от носа к руке натянута резинка. Концы в точках экрана.
 fn tow(c: &Sim) -> Option<([f32; 2], [f32; 2])> {
-    let m = c.tyre.and(c.hands)?.drag?;
+    let m = c.hands?.drag?;
     let (sn, cs) = c.heading().sin_cos();
     Some(([c.x + cs * 0.75 * c.scale, (c.y + sn * 0.75 * c.scale) * c.ky], [c.x + m[0] * c.scale, (c.y + m[1] * c.scale) * c.ky]))
 }

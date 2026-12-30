@@ -78,8 +78,7 @@ pub unsafe fn driving() {
     let mut d = nid(h);
     d.uFlags = NIF_INFO; d.dwInfoFlags = NIIF_NONE;
     put(&mut d.szInfoTitle, "Ты за рулём");
-    let mouse = if SET.tyre.load(Relaxed) { " Или тяни машину мышкой." } else { "" };
-    put(&mut d.szInfo, &format!("W A S D или стрелки: езда. Пробел: ручник. F: выстрел. L: фары. Tab: другая машина. Esc: отпустить руль.{mouse}"));
+    put(&mut d.szInfo, "W A S D или стрелки: езда. Пробел: ручник. F: выстрел. L: фары. Tab: другая машина. Мышкой: тянуть машину. Выйти: Esc.");
     let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
 }
 /// Перед выходом, чтобы в трее не остался призрак.

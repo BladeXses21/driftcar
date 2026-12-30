@@ -5,7 +5,6 @@
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::{Features, CALM};
-use crate::tyre::TyreTune;
 use crate::route::{Route, FREE, MIX};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
@@ -37,7 +36,6 @@ struct Temper { eager: f32, power: f32, burst: f32, wait: f32 }
 
 pub struct World {
     pub driver: Option<(usize, Hands)>, // какой машиной управляет человек
-    pub tyre: Option<TyreTune>,         // и как она слушается: новое управление на шинах или прежнее (None)
     drove: Option<usize>, guest: Option<[f32; 4]>,
     tempers: Vec<Temper>, shot: (u32, u32), calm: f32, pub salvos: u32,
     pub route: usize, // номер в ROUTES
@@ -74,7 +72,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
-            driver: None, tyre: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
+            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed, base: Tune::default(), rush: CALM,
         }
@@ -228,8 +226,7 @@ impl World {
         }
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
-        c.hands = Some(h); c.letgo = false; c.tyre = self.tyre;
-        c.tune.speed = self.base.speed; // за рулём человек: музыка газом не управляет
+        c.hands = Some(h); c.letgo = false;
         c.dodge = (0.0, 1.0); c.zones.clear();
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);
