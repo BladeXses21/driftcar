@@ -31,6 +31,7 @@ const NOTES: [&str; 13] = ["", "Насколько музыка их завод�
     "", "", "", "", "Как часто стреляет выхлоп", "", "Сколько места между машинами"];
 
 const SIDE: f32 = 204.0; // ширина боковой панели
+const SIDE_TOP: f32 = 86.0; // над разделами: название и машинка вокруг него
 const HEAD: f32 = 60.0; // место под заголовок страницы
 const PAD: f32 = 24.0;
 const FOOT: f32 = 78.0; // полоса неона под скинами
@@ -58,7 +59,7 @@ struct P {
     anims: HashMap<(Id, u8), Anim>, start: Instant, t: f32, last: f32, page_t0: f32,
     moved: Option<R>, dirty: Vec<R>, hot: Vec<R>, live: Vec<R>, cur: R, tick: u32, active: bool,
     status: String, upd: String, fresh: String, repo: String, repo_bad: bool, editing: bool, seen: Vec<u32>, screens: Vec<(String, String)>,
-    menu: Option<Menu>, undo: Option<Vec<u32>>, gal: gallery::Gallery, mini: routes::Mini, badge: gallery::Badge, turn: f32, level: f32,
+    menu: Option<Menu>, undo: Option<Vec<u32>>, gal: gallery::Gallery, mini: routes::Mini, lap: gallery::Lap, turn: f32, level: f32,
 }
 thread_local! {
     static UI: RefCell<Option<P>> = const { RefCell::new(None) };
@@ -116,7 +117,7 @@ pub unsafe fn open(page: usize) {
         anims: HashMap::new(), start: Instant::now(), t: 0.0, last: 0.0, page_t0: -9.0,
         moved: None, dirty: vec![], hot: vec![], live: vec![], cur: R::default(), tick: 0, active: true,
         status: String::new(), upd: String::new(), fresh: String::new(), repo: settings::repo(), repo_bad: false, editing: false, seen: vec![], screens: super::monitor_names(),
-        menu: None, undo: None, gal: GAL.take(), mini: Default::default(), badge: gallery::Badge::new(), turn: 0.0, level: 0.0,
+        menu: None, undo: None, gal: GAL.take(), mini: Default::default(), lap: Default::default(), turn: 0.0, level: 0.0,
     };
     if page == SKINS { update::look_for_skins(); }
     p.words();
@@ -309,7 +310,7 @@ impl P {
         let w = (self.w - SIDE - PAD * 2.0).min(880.0);
         let x = SIDE + (self.w - SIDE - w) / 2.0;
         let mut b = Build { x, y: HEAD + 4.0, w, g: 1, deco: vec![], items: vec![], card: None };
-        for i in 0..NAMES.len() { b.items.push(Item { id: Id::Side(i), q: r(10.0, 78.0 + 36.0 * i as f32, SIDE - 20.0, 34.0), g: 0, fix: true }); }
+        for i in 0..NAMES.len() { b.items.push(Item { id: Id::Side(i), q: r(10.0, SIDE_TOP + 36.0 * i as f32, SIDE - 20.0, 34.0), g: 0, fix: true }); }
         let look = self.look();
         for i in 0..3 { b.items.push(Item { id: Id::Look(i), q: r(look.x + look.w / 3.0 * i as f32, look.y, look.w / 3.0, look.h), g: 98, fix: true }); }
         match self.page {
@@ -510,9 +511,15 @@ impl P {
         let th = self.th;
         let zone = r(0.0, 0.0, SIDE - 1.0, self.h);
         if !self.cv.sees(&zone) { return; }
-        self.badge.draw(&mut self.cv, 36.0, 38.0, 40.0);
-        text::put(&mut self.cv, F::Strong, "DriftCar", &r(68.0, 19.0, 120.0, 20.0), 0.0, th.text);
-        text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(68.0, 38.0, 130.0, 18.0), 0.0, th.dim);
+        // машинка наматывает круги вокруг названия; окно неактивно, она ждёт
+        let top = r(0.0, 0.0, SIDE - 1.0, SIDE_TOP - 1.0);
+        if self.cv.sees(&top) {
+            text::put(&mut self.cv, F::Strong, "DriftCar", &r(0.0, 23.0, SIDE - 1.0, 20.0), 0.5, th.text);
+            text::put(&mut self.cv, F::Small, &format!("Версия {}", update::VERSION), &r(0.0, 42.0, SIDE - 1.0, 18.0), 0.5, th.dim);
+            let ride = self.active && !self.still;
+            self.lap.draw(&mut self.cv, &th, &r(27.0, 15.0, SIDE - 55.0, 54.0), 25.0, self.t, ride);
+            if ride { self.live.push(top); }
+        }
         let look = self.look();
         text::put(&mut self.cv, F::Small, "Тема", &r(look.x + 4.0, look.y - 21.0, look.w, 16.0), 0.0, th.dim);
         self.rail(&look, 3, Id::Look(0), th.text.a(0.08));
