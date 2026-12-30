@@ -3,7 +3,7 @@
 use super::settings::{self, CARS, DIST, SET, SILENT, SLIDERS};
 use super::text::{self, F};
 use super::theme::{self, Theme};
-use super::{clock, draw::*, gallery, icons, neon, routes, update};
+use super::{clock, draw::*, gallery, icons, neon, pad, routes, update};
 use driftcar::{route::ROUTES, skins, world::PLANS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -72,6 +72,9 @@ thread_local! {
 fn with<T>(f: impl FnOnce(&mut P) -> T) -> Option<T> { UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.as_mut().map(f))) }
 
 pub fn window() -> HWND { WIN.get() }
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Открыто ли окно. Можно спрашивать из любого потока.
+pub fn is_open() -> bool { SHOWN.load(Relaxed) }
 
 /// Открыть окно на странице `page`.
 pub unsafe fn open(page: usize) {
@@ -108,7 +111,7 @@ pub unsafe fn open(page: usize) {
     let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, win, None, hi, None).unwrap_or_default();
     SendMessageW(edit, 0xC5, WPARAM(250), LPARAM(0)); // длина не больше
     OLD.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize));
-    WIN.set(win);
+    WIN.set(win); SHOWN.store(true, Relaxed);
     let k = GetDpiForWindow(win).max(48) as f32 / 96.0;
     let mut p = P {
         win, edit, cv: Canvas::new(1, 1, k), w: 1.0, h: 1.0, th: theme::now(),
@@ -157,7 +160,7 @@ unsafe fn dress(win: HWND, th: &Theme, k: f32) {
 /// Слепок настроек: по нему видно, что их поменяли не здесь.
 fn snapshot() -> Vec<u32> {
     let b = |v: &std::sync::atomic::AtomicBool| v.load(Relaxed) as u32;
-    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
+    let mut v = vec![b(&SET.on_top), b(&SET.follow), b(&SET.auto_update), b(&SET.lamps), b(&SET.discord), b(&SET.drive), pad::kind(), SET.plan.load(Relaxed) as u32, SET.source.load(Relaxed) as u32, SET.route.load(Relaxed) as u32, SET.skins_rev.load(Relaxed), skins::count() as u32];
     v.extend(SET.vals.iter().map(|a| a.load(Relaxed)));
     v
 }
@@ -165,6 +168,23 @@ fn shown(i: usize) -> String { let v = SET.vals[i].load(Relaxed); if v == 0 { "�
 
 /// Сборка страницы сверху вниз.
 struct Build { x: f32, y: f32, w: f32, g: usize, deco: Vec<Deco>, items: Vec<Item>, card: Option<usize> }
+/// Строки «действие: клавиши».
+fn keyboard(b: &mut Build, rows: &[(&str, &[&str])]) {
+    for (name, keys) in rows {
+        let q = b.row(46.0);
+        b.label(q, name, "", 320.0);
+        let mut x = q.right() - 16.0;
+        for k in keys.iter().rev() {
+            let tw = text::width(F::Head, k) + 2.0;
+            if *k == "или" { let tw = text::width(F::Small, k); x -= tw + 8.0; b.text(F::Small, k, r(x, q.y, tw + 1.0, q.h), 0.0, true); x -= 8.0; continue; }
+            let kw = (tw + 18.0).max(28.0);
+            x -= kw;
+            b.deco.push(Deco::Key(r(x, q.cy() - 14.0, kw, 27.0), k.to_string()));
+            x -= 6.0;
+        }
+    }
+}
+
 impl Build {
     fn text(&mut self, f: F, s: &str, q: R, at: f32, dim: bool) { self.deco.push(Deco::Text(f, s.into(), q, at, dim)); }
     fn item(&mut self, id: Id, q: R) { self.items.push(Item { id, q, g: self.g, fix: false }); }
@@ -422,19 +442,16 @@ impl P {
                 let kw = text::width(F::Head, "Мышка") + 20.0;
                 b.deco.push(Deco::Key(r(q.right() - 16.0 - kw, q.cy() - 14.0, kw, 27.0), "Мышка".into()));
                 let rows: [(&str, &[&str]); 7] = [("Езда", &["W", "A", "S", "D", "или", "←", "↑", "↓", "→"]), ("Ручник", &["Пробел"]), ("Выстрел", &["F"]), ("Фары", &["L"]), ("Другая машина", &["Tab"]), ("Отпустить руль", &["Esc"]), ("Сесть за руль из любой программы", &["Ctrl", "Alt", "D"])];
-                for (name, keys) in rows {
-                    let q = b.row(46.0);
-                    b.label(q, name, "", 320.0);
-                    let mut x = q.right() - 16.0;
-                    for k in keys.iter().rev() {
-                        let tw = text::width(F::Head, k) + 2.0;
-                        if *k == "или" { let tw = text::width(F::Small, k); x -= tw + 8.0; b.text(F::Small, k, r(x, q.y, tw + 1.0, q.h), 0.0, true); x -= 8.0; continue; }
-                        let kw = (tw + 18.0).max(28.0);
-                        x -= kw;
-                        b.deco.push(Deco::Key(r(x, q.cy() - 14.0, kw, 27.0), k.to_string()));
-                        x -= 6.0;
-                    }
-                }
+                keyboard(&mut b, &rows);
+                b.close();
+                b.head("Геймпад");
+                b.open();
+                let kind = pad::kind();
+                let q = b.row(54.0);
+                b.label(q, ["Не подключён", "Подключён Xbox", "Подключён PlayStation"][kind as usize], if kind == pad::NONE { "Подключи его, он найдётся сам. Подходят Xbox, DualShock 4 и DualSense" } else { "Сядь за руль, и можно ехать" }, 0.0);
+                let rows: [(&str, &[&str]); 6] = if kind == pad::SONY { [("Газ и тормоз", &["R2", "L2"]), ("Руль", &["Левый стик"]), ("Ручник", &["Крестик"]), ("Выстрел", &["Квадрат"]), ("Фары", &["Треугольник"]), ("Другая машина", &["R1"])] }
+                    else { [("Газ и тормоз", &["RT", "LT"]), ("Руль", &["Левый стик"]), ("Ручник", &["A"]), ("Выстрел", &["X"]), ("Фары", &["Y"]), ("Другая машина", &["RB"])] };
+                keyboard(&mut b, &rows);
                 b.close();
             }
             6 => {
@@ -1292,7 +1309,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
             leave_edit();
             with(|p| p.take_repo());
             settings::save();
-            WIN.set(HWND::default());
+            WIN.set(HWND::default()); SHOWN.store(false, Relaxed);
             if let Some(mut p) = UI.with(|u| u.borrow_mut().take()) { p.gal.rest(); GAL.set(p.gal); }
             text::drop_all();
             let f = FIELD.replace(Default::default());

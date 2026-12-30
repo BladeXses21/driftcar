@@ -5,6 +5,7 @@ mod discord;
 mod draw;
 mod gallery;
 mod icons;
+mod pad;
 mod panel;
 mod routes;
 mod settings;
@@ -212,6 +213,7 @@ pub fn run() {
         let mut wheel = wheel::Wheel::new(hi);
         let (mut tell, mut moved, mut driving) = (Instant::now(), None::<Instant>, None);
         discord::start();
+        pad::start();
         let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
         let mut look = (0u32, 0.0f32, 0.0f32);

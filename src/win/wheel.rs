@@ -1,7 +1,8 @@
-//! «Управление»: одной машиной рулят с клавиатуры или тянут её мышкой.
+//! «Управление»: одной машиной рулят с клавиатуры, геймпада или тянут её мышкой.
 //! Пока человек за рулём, поверх экрана лежит почти прозрачное окно: оно держит фокус и забирает мышку,
 //! поэтому щелчок не уводит в другую программу. Панель задач остаётся свободной. Выход по Esc.
 //! Ушёл в другое окно сам (Alt+Tab): клавиши молчат, чтобы печатать не мешать, щелчок по полю возвращает руль.
+use super::pad;
 use super::settings::{self, CARS, SET};
 use driftcar::sim::Hands;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -15,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static CAR: AtomicUsize = AtomicUsize::new(0);
 static GRAB: AtomicBool = AtomicBool::new(false); // машину держат мышкой
 
-pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 4], bang: bool, field: Vec<[i32; 4]> }
+pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 4], thumbs: [bool; 3], bang: bool, field: Vec<[i32; 4]> }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -36,6 +37,9 @@ unsafe fn down(scan: u32, or: VIRTUAL_KEY) -> bool {
     GetAsyncKeyState(k) < 0 || GetAsyncKeyState(or.0 as i32) < 0
 }
 
+fn next() { let n = SET.vals[CARS].load(Relaxed).max(1) as usize; CAR.store((CAR.load(Relaxed) + 1) % n, Relaxed); }
+fn lamps() { SET.lamps.fetch_xor(true, Relaxed); settings::save(); }
+
 impl Wheel {
     pub unsafe fn new(hi: HINSTANCE) -> Wheel {
         let cls = w!("DriftCarWheel");
@@ -43,7 +47,7 @@ impl Wheel {
         let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, cls, w!("DriftCar"), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
         let _ = SetLayeredWindowAttributes(win, COLORREF(0), 1, LWA_ALPHA);
         if RegisterHotKey(win, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44).is_err() { settings::log("Ctrl+Alt+D занято другой программой"); }
-        Wheel { win, on: false, asked: None, held: [true; 4], bang: false, field: vec![] }
+        Wheel { win, on: false, asked: None, held: [true; 4], thumbs: [true; 3], bang: false, field: vec![] }
     }
     pub fn on(&self) -> bool { self.on }
 
@@ -61,7 +65,7 @@ impl Wheel {
         let f = field();
         if f != self.field { self.cover(f); }
         if !self.on {
-            self.on = true; self.asked = Some(Instant::now()); self.held = [true; 4];
+            self.on = true; self.asked = Some(Instant::now()); self.held = [true; 4]; self.thumbs = [true; 3];
             let _ = ShowWindow(self.win, SW_SHOW);
             super::tray::driving();
         }
@@ -75,17 +79,25 @@ impl Wheel {
             let fresh = !self.held[n] && (q < 0 || q & 1 != 0); // младший бит: успели нажать и отпустить между кадрами
             self.held[n] = q < 0;
             if !fresh || !mine && n != 0 { continue; } // Esc слышен всегда: это единственный выход
-            match n {
-                0 => SET.drive.store(false, Relaxed),
-                1 => { let n = SET.vals[CARS].load(Relaxed).max(1) as usize; CAR.store((CAR.load(Relaxed) + 1) % n, Relaxed); }
-                2 => self.bang = true,
-                _ => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); }
-            }
+            match n { 0 => SET.drive.store(false, Relaxed), 1 => next(), 2 => self.bang = true, _ => lamps() }
         }
-        if !mine { return Some((CAR.load(Relaxed), Hands::default())); }
-        let b = |v: bool| v as u8 as f32;
-        let to = b(down(0x20, VK_RIGHT)) - b(down(0x1e, VK_LEFT));
-        Some((CAR.load(Relaxed), Hands { gas: b(down(0x11, VK_UP)), brake: b(down(0x1f, VK_DOWN)), steer: to, drag: None, hand: GetAsyncKeyState(VK_SPACE.0 as i32) < 0 }))
+        // геймпаду фокус не нужен: печатать он не мешает
+        let p = pad::now();
+        for (n, on) in [p.next, p.bang, p.lamps].into_iter().enumerate() {
+            let fresh = on && !self.thumbs[n];
+            self.thumbs[n] = on;
+            if fresh { match n { 0 => next(), 1 => self.bang = true, _ => lamps() } }
+        }
+        let mut h = Hands { gas: p.gas, brake: p.brake, steer: p.steer, hand: p.hand, drag: None };
+        if mine { // клавиши и геймпад складываются, рулит клавиша, если нажата
+            let b = |v: bool| v as u8 as f32;
+            let to = b(down(0x20, VK_RIGHT)) - b(down(0x1e, VK_LEFT));
+            if to != 0.0 { h.steer = to; }
+            h.gas = h.gas.max(b(down(0x11, VK_UP)));
+            h.brake = h.brake.max(b(down(0x1f, VK_DOWN)));
+            h.hand |= GetAsyncKeyState(VK_SPACE.0 as i32) < 0;
+        }
+        Some((CAR.load(Relaxed), h))
     }
     /// Накрыть места, где ездят машины.
     unsafe fn cover(&mut self, f: Vec<[i32; 4]>) {
