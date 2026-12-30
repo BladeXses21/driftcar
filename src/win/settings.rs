@@ -71,7 +71,7 @@ pub const MIC: usize = 1;
 pub const NOTHING: usize = 2;
 /// Выбрали маршрут: слежение за курсором его бы перебивало.
 pub fn set_route(i: usize) {
-    SET.route.store(i.min(driftcar::route::MIX), Relaxed);
+    SET.route.store(i.min(driftcar::route::ROUTES.len() - 1), Relaxed);
     if i != driftcar::route::FREE { SET.follow.store(false, Relaxed); }
 }
 
@@ -120,7 +120,7 @@ pub fn load() {
             "discord" => SET.discord.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
-            "way" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
+            "way" => SET.route.store(n.min(driftcar::route::ROUTES.len() - 1), Relaxed),
             // до 0.5.8 маршрутов было десять. Змейки и цветка больше нет, вместо них свободная езда
             "route" => SET.route.store([0, 1, 2, 3, 0, 4, 0, 5, 6, 7].get(n).copied().unwrap_or(0), Relaxed),
             "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),

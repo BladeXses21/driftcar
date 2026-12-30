@@ -1,6 +1,6 @@
 //! Плитки маршрутов: дорога и машинки из гаража, которые по ней едут.
 use super::{draw::*, settings, theme::Theme};
-use driftcar::route::{preview, FREE, MIX};
+use driftcar::route::{preview, DRIFTER, FREE, MIX};
 use driftcar::skins::Art;
 
 /// Линии плитки: (маршрут, центр по x).
@@ -14,6 +14,7 @@ fn parts(i: usize, w: f32, h: f32) -> Vec<(Vec<[f32; 2]>, f32)> {
             v
         }
         MIX => [(3usize, -0.33f32), (5, 0.0), (4, 0.33)].iter().map(|(k, x)| (preview(*k, w * 0.27, h * 0.62), x * w)).collect(),
+        DRIFTER => vec![(preview(i, w, h), 0.0), (preview(i, w * 0.42, h * 0.42), 0.0)], // кольцо и круг в середине
         _ => vec![(preview(i, w, h), 0.0)],
     }
 }

@@ -17,7 +17,7 @@ mod update;
 mod neon;
 mod wheel;
 
-use driftcar::{audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
+use driftcar::{route::DRIFTER, audio::Features, scene::*, skins::top_view, sim::Rect, world::World};
 use settings::{val, AGGR, CARS, DIST, MARKS, ROAD, SET, SILENT, SIZE};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -235,6 +235,7 @@ pub fn run() {
         discord::start();
         pad::start();
         let mut play: Option<Play> = None;
+        let mut stage: Option<driftcar::stage::Stage> = None; // середина маршрута «Дрифтер»
         let auto = std::env::var_os("DRIFTCAR_TEST_AUTO").is_some(); // проверка: по трассе едет программа
         let mut idle = driftcar::audio::Cruise::new();
         let mut shown = 0; // сколько машин нарисовано в прошлый раз
@@ -257,6 +258,7 @@ pub fn run() {
                     scr = s;
                     look.0 = 0; // нарисовать заново, даже если все стоят
                     play = None; (scene.road, scene.labels) = (None, vec![]);
+                    stage = None;
                     sim.set_screen(scr.rects(), shift);
                     scene.clear(cv.buf(), &mut dirty);
                     present(hwnd, &cv, &scr, &dirty);
@@ -311,6 +313,7 @@ pub fn run() {
                 let key = (SET.level.load(Relaxed), [place.x0 as i32, place.y0 as i32, place.x1 as i32, place.y1 as i32], driftcar::game::scale(place, val(SIZE)).to_bits(), top);
                 let (again, fresh) = (wheel.again(), wheel.fresh());
                 if play.as_ref().is_none_or(|p| p.key != key) {
+                    stage = None; scene.under.clear();
                     scene.clear(cv.buf(), &mut dirty);
                     present(hwnd, &cv, &scr, &dirty);
                     play = Some(Play::new(key, place, dpi, dice()));
@@ -348,7 +351,10 @@ pub fn run() {
                 look.0 = 0;
                 last = Instant::now();
             }
-            let now_look = (SET.skins_rev.load(Relaxed), val(MARKS), scr.scale());
+            // на «Дрифтере» в кольце должна поместиться сцена: слишком крупные машины уменьшаем
+            let mut size = scr.scale();
+            if SET.route.load(Relaxed) == DRIFTER { size = size.min(scr.rects().iter().map(|r| (r.x1 - r.x0).min(r.y1 - r.y0)).fold(f32::MAX, f32::min) / 16.0); }
+            let now_look = (SET.skins_rev.load(Relaxed), val(MARKS), size);
             let changed = now_look != look;
             if changed {
                 look = now_look;
@@ -375,7 +381,7 @@ pub fn run() {
             sim.peek_cursor(cursor);
 
             // тишина, машина стоит, следы исчезли: ничего не рисуем
-            if f.silent && sim.idle() && hands.is_none() && scene.settled() && !scene.has_marks() && !changed && started.elapsed() > Duration::from_millis(700) && sim.cars.len() == shown {
+            if f.silent && sim.idle() && stage.as_ref().is_none_or(|s| s.still()) && hands.is_none() && scene.settled() && !scene.has_marks() && !changed && started.elapsed() > Duration::from_millis(700) && sim.cars.len() == shown {
                 std::thread::sleep(Duration::from_millis(40));
                 last = Instant::now();
                 continue;
@@ -389,6 +395,9 @@ pub fn run() {
             last = Instant::now();
             shown = sim.cars.len();
             sim.step(dt, &f, cursor);
+            if let Some(p) = sim.hub { if stage.as_ref().is_none_or(|s| !s.fits(p)) { stage = Some(driftcar::stage::Stage::new(p)); } }
+            if let Some(s) = &mut stage { s.step(dt, &f, sim.hub.is_some()); scene.under = s.labels(); }
+            if stage.as_ref().is_some_and(|s| s.gone()) { stage = None; scene.under.clear(); }
             scene.frame(&mut sim.cars, &f, dt, cv.buf(), &mut dirty);
             present(hwnd, &cv, &scr, &dirty);
         }

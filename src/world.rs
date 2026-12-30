@@ -5,7 +5,7 @@
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::{Features, CALM};
-use crate::route::{Route, FREE, MIX};
+use crate::route::{Route, DRIFTER, FREE, MIX};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
 
@@ -39,7 +39,8 @@ pub struct World {
     drove: Option<usize>, guest: Option<[f32; 4]>,
     tempers: Vec<Temper>, shot: (u32, u32), calm: f32, pub salvos: u32,
     pub route: usize, // номер в ROUTES
-    lane: Option<Lane>, mix: usize, mix_t: f32, place: usize,
+    lane: Option<Lane>, pub hub: Option<[f32; 4]>, // сцена «Дрифтера»: середина, радиус, полудлина машин
+    mix: usize, mix_t: f32, place: usize,
     pub cars: Vec<Sim>,
     ghost: Sim,
     path: VecDeque<Mark>, dist: f32,
@@ -72,7 +73,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
-            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
+            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, hub: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed, base: Tune::default(), rush: CALM,
         }
@@ -292,6 +293,7 @@ impl World {
             self.was_follow = false;
             return;
         }
+        self.hub = None;
         if self.lane.take().is_some() {
             self.fresh = true;
             for c in &mut self.cars { c.regroup(); }
@@ -335,11 +337,12 @@ impl World {
             self.mix = if next == self.mix { next % (MIX - 1) + 1 } else { next };
             self.place += 1;
         }
-        let which = if self.route == MIX { self.mix } else { self.route.min(MIX - 1) };
+        let which = if self.route == MIX { self.mix } else { self.route.min(DRIFTER) };
         let rects = &self.cars[0].rects;
         let place = self.place % rects.len();
         let r = rects[place];
-        let st = if n < 2 { Style::Solo } else { st };
+        // вокруг сцены едут ровным кольцом, как бы ни катались обычно
+        let st = if n < 2 { Style::Solo } else if which == DRIFTER { Style::Carousel } else { st };
         let fits = |pad: f32| (r.x1 - r.x0).min((r.y1 - r.y0) / ky) / 2.0 > s * 3.4 + pad;
         let st = if st == Style::Sync && !fits(self.pad(Style::Sync)) { Style::Train } else { st };
         let key = (which, place, n, st, [r.x0 as i32, r.y0 as i32, r.x1 as i32, r.y1 as i32, (s * 10.0 + self.spacing * 1e4) as i32]);
@@ -347,6 +350,7 @@ impl World {
         if changed {
             let pad = s * 1.35 + if st == Style::Sync { self.pad(Style::Sync) } else { 0.0 };
             let (w, h) = ((r.x1 - r.x0 - pad * 2.0).max(s * 4.0), ((r.y1 - r.y0) / ky - pad * 2.0).max(s * 4.0));
+            self.hub = if which == DRIFTER { let q = w.min(h) / 2.0 - s * 1.9; (q > s * 1.6).then_some([(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 / ky, q, s]) } else { None };
             let route = Route::new(which, [(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 / ky], w, h, s);
             let gap = match st { Style::Sync => 0.0, Style::Train => route.close_gap(n, s, self.spacing), _ => route.even_gap(n, s) };
             // начать с того места маршрута, которое ближе к первой машине
@@ -358,6 +362,8 @@ impl World {
             let rate = self.lane.as_ref().map_or(0.0, |l| l.rate);
             self.lane = Some(Lane { route, key, t, rate, gap, side: vec![0.0; n] });
         }
+        // через сцену не ездят, даже когда спешат к своему месту
+        if let (Some([x, y, q, _]), None) = (self.hub, self.guest) { if q > s * 2.8 { self.guest = Some([x, y, 0.0, 0.0]); } }
         self.style = st;
         let tn = self.cars[0].tune;
         let want = if f.silent { 0.0 } else { tn.speed * tn.weight.powf(-0.25) * (0.52 + 0.56 * f.intensity) * (1.0 + 0.05 * f.bass) };

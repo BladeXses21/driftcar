@@ -349,11 +349,12 @@ impl P {
                 b.close();
                 b.head("Маршрут");
                 b.next();
-                let (gap, n) = (10.0, 4);
+                let (gap, n) = (10.0, 3);
+                let rows = ROUTES.len().div_ceil(n) as f32;
                 let tw = (w - gap * (n - 1) as f32) / n as f32;
-                let th = ((self.h - b.y - 20.0 - gap) / 2.0).clamp(96.0, 124.0);
+                let th = ((self.h - b.y - 20.0 - gap * (rows - 1.0)) / rows).clamp(92.0, 124.0);
                 for i in 0..ROUTES.len() { b.item(Id::Route(i), r(x + (tw + gap) * (i % n) as f32, b.y + (th + gap) * (i / n) as f32, tw, th)); }
-                b.y += th * 2.0 + gap;
+                b.y += th * rows + gap * (rows - 1.0);
             }
             SKINS => {
                 for l in text::wrap(F::Small, &self.fresh, w - 8.0, 2) { let q = r(x + 4.0, b.y, w, 18.0); b.text(F::Small, &l, q, 0.0, true); b.y += 18.0; }

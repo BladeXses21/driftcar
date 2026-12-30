@@ -292,9 +292,13 @@ impl Ribbon {
 pub struct Label { pub x: i32, pub y: i32, pub w: i32, pub px: std::sync::Arc<Vec<u32>>, pub a: f32 }
 impl Label {
     pub fn h(&self) -> i32 { self.px.len() as i32 / self.w.max(1) }
-    pub(crate) fn draw(&self, out: &mut Band) {
+    pub fn same(&self, o: &Label) -> bool { (self.x, self.y, self.w, self.a) == (o.x, o.y, o.w, o.a) && std::sync::Arc::ptr_eq(&self.px, &o.px) }
+    pub(crate) fn draw(&self, out: &mut Band) { self.draw_in(out, IRect { x0: 0, y0: 0, x1: i32::MAX, y1: i32::MAX }); }
+    /// Только часть, попавшую в прямоугольник.
+    pub(crate) fn draw_in(&self, out: &mut Band, only: IRect) {
         let k = (self.a.clamp(0.0, 1.0) * 256.0) as u32;
-        let q = out.clip(IRect { x0: self.x, y0: self.y, x1: self.x + self.w, y1: self.y + self.h() });
+        let q = out.clip(IRect { x0: self.x.max(only.x0), y0: self.y.max(only.y0), x1: (self.x + self.w).min(only.x1), y1: (self.y + self.h()).min(only.y1) });
+        if q.x0 >= q.x1 || q.y0 >= q.y1 { return; }
         for y in q.y0..q.y1 {
             let o = ((y - self.y) * self.w + q.x0 - self.x) as usize;
             for (d, p) in out.row(y, q.x0, q.x1).iter_mut().zip(&self.px[o..]) {
