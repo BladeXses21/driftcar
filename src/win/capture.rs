@@ -83,8 +83,8 @@ pub fn spawn(out: Arc<Mutex<Features>>) {
                 }
             }
             match all.get(&cur) {
-                Some(s) => { o.intensity = s.f.intensity; o.bass = s.f.bass; o.silent = s.f.silent; }
-                None => { o.intensity = 0.0; o.bass = 0.0; o.silent = true; }
+                Some(s) => { o.intensity = s.f.intensity; o.bass = s.f.bass; o.rush = s.f.rush; o.silent = s.f.silent; }
+                None => { o.intensity = 0.0; o.bass = 0.0; o.rush = 0.0; o.silent = true; }
             }
         }
     });

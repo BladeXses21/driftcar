@@ -10,7 +10,7 @@ pub struct Slider { pub key: &'static str, pub name: &'static str, pub min: u32,
 const fn sl(key: &'static str, name: &'static str, min: u32, max: u32) -> Slider { Slider { key, name, min, max, def: 100, unit: "%" } }
 
 /// Ползунки в процентах; 100 = как задумано. Порядок = порядок в окне.
-pub const SLIDERS: [Slider; 13] = [
+pub const SLIDERS: [Slider; 14] = [
     sl("size_pct", "Размер машинки", 50, 200),
     sl("aggr", "Реакция на музыку", 40, 200),
     sl("speed", "Скорость", 50, 170),
@@ -24,16 +24,18 @@ pub const SLIDERS: [Slider; 13] = [
     sl("fire_rate", "Частота выстрелов", 0, 200),
     Slider { key: "cars", name: "Сколько машин", min: 1, max: 6, def: 3, unit: "" },
     sl("dist", "Дистанция в строю", 80, 200),
+    sl("road", "Плотность дороги", 30, 200),
 ];
 pub const SIZE: usize = 0;
 pub const AGGR: usize = 1;
 pub const MARKS: usize = 5;
 pub const CARS: usize = 11;
 pub const DIST: usize = 12;
+pub const ROAD: usize = 13;
 
 pub const SILENT: u32 = u32::MAX;
 pub struct Settings {
-    pub on_top: AtomicBool, pub paused: AtomicBool, pub quit: AtomicBool, pub follow: AtomicBool,
+    pub on_top: AtomicBool, pub quit: AtomicBool, pub follow: AtomicBool,
     pub plan: AtomicUsize, pub auto_update: AtomicBool,
     pub skins: Mutex<Vec<usize>>, pub skins_rev: AtomicU32, // номер растёт при каждой смене скинов
     pub repo: Mutex<String>,
@@ -42,16 +44,19 @@ pub struct Settings {
     pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
+    pub look: AtomicUsize,              // тема окна: 0 как в Windows, 1 светлая, 2 тёмная
     pub lamps: AtomicBool,              // фары
+    pub discord: AtomicBool, pub discord_id: Mutex<String>, // показывать статус в Discord; свой номер приложения вместо вшитого
     pub drive: AtomicBool,              // человек за рулём (или просится)
+    pub track: AtomicBool, pub level: AtomicUsize, // за рулём на дрифт-трассе, а не просто так; её сложность
     pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
     pub heard: AtomicU32, // интенсивность в процентах или SILENT
 }
 pub static SET: Settings = Settings {
-    on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
+    on_top: AtomicBool::new(true), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), look: AtomicUsize::new(0), lamps: AtomicBool::new(false), discord: AtomicBool::new(false), discord_id: Mutex::new(String::new()), drive: AtomicBool::new(false), track: AtomicBool::new(false), level: AtomicUsize::new(0), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -66,7 +71,7 @@ pub const MIC: usize = 1;
 pub const NOTHING: usize = 2;
 /// Выбрали маршрут: слежение за курсором его бы перебивало.
 pub fn set_route(i: usize) {
-    SET.route.store(i.min(driftcar::route::MIX), Relaxed);
+    SET.route.store(i.min(driftcar::route::ROUTES.len() - 1), Relaxed);
     if i != driftcar::route::FREE { SET.follow.store(false, Relaxed); }
 }
 
@@ -93,7 +98,6 @@ pub fn addons_dir() -> Option<PathBuf> { Some(path()?.with_file_name("skins")) }
 
 pub fn load() {
     let t = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let (mut old_skin, mut old_color) = (0, 0);
     for l in t.lines() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
@@ -104,17 +108,22 @@ pub fn load() {
         }
         if k == "screen" { *SET.screen.lock().unwrap() = v.chars().take(40).collect(); continue; }
         if k == "repo" { if let Some(r) = super::update::clean_repo(v) { *SET.repo.lock().unwrap() = r; } continue; }
+        if k == "discord_id" { if (15..=22).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit()) { *SET.discord_id.lock().unwrap() = v.into(); } continue; }
         let Ok(n) = v.parse::<usize>() else { continue };
         match k {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
-            "color" => old_color = n.min(5),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
+            "look" => SET.look.store(n.min(2), Relaxed),
             "lamps" => SET.lamps.store(n != 0, Relaxed),
+            "track" => SET.track.store(n != 0, Relaxed),
+            "level" => SET.level.store(n.min(driftcar::course::LEVELS.len() - 1), Relaxed),
+            "discord" => SET.discord.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
-            "route" => SET.route.store(n.min(driftcar::route::MIX), Relaxed),
+            "way" => SET.route.store(n.min(driftcar::route::ROUTES.len() - 1), Relaxed),
+            // до 0.5.8 маршрутов было десять. Змейки и цветка больше нет, вместо них свободная езда
+            "route" => SET.route.store([0, 1, 2, 3, 0, 4, 0, 5, 6, 7].get(n).copied().unwrap_or(0), Relaxed),
             "plan" => SET.plan.store(n.min(driftcar::world::PLANS.len() - 1), Relaxed),
-            "skin" => old_skin = n,
             // настройки прошлых версий переводим в ползунки
             "size" => put(SIZE, [72, 100, 142][n.min(2)]),
             "mood" => put(AGGR, [60, 100, 150][n.min(2)]),
@@ -122,9 +131,8 @@ pub fn load() {
             _ => if let Some(i) = SLIDERS.iter().position(|s| s.key == k) { put(i, n.min(9999) as u32) },
         }
     }
-    if skins().is_empty() { // впервые: прежняя машина плюс две новые
-        let mine = if old_skin == 1 { skin_id("toon_teal").unwrap() + old_color } else { 0 };
-        set_skins([Some(mine), skin_id("niva_blue"), skin_id("bus_bread")].into_iter().flatten().collect());
+    if skins().is_empty() { // впервые, или выбранных машин в каталоге больше нет
+        set_skins(["corvette", "skyline_stripes", "supra_orange"].into_iter().filter_map(skin_id).collect());
     }
 }
 
@@ -135,8 +143,11 @@ pub fn save() {
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
     let neon: Vec<_> = SET.neon.lock().unwrap().iter().map(|n| format!("{}:{}", skin(n.0).key, glow::key(n.1))).collect();
     if !neon.is_empty() { t += &format!("neon={}\n", neon.join(",")); }
-    t += &format!("lamps={}\n", SET.lamps.load(Relaxed) as u8);
-    t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
+    t += &format!("look={}\nlamps={}\ndiscord={}\n", SET.look.load(Relaxed), SET.lamps.load(Relaxed) as u8, SET.discord.load(Relaxed) as u8);
+    let d = SET.discord_id.lock().unwrap().clone();
+    if !d.is_empty() { t += &format!("discord_id={d}\n"); }
+    t += &format!("source={}\nway={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
+    t += &format!("track={}\nlevel={}\n", SET.track.load(Relaxed) as u8, SET.level.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }
     let m = SET.screen.lock().unwrap().clone();

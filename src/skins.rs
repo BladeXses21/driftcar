@@ -7,7 +7,7 @@ use std::sync::RwLock;
 pub enum Look {
     Png(&'static [u8]),
     Corvette([f32; 3]), // перекрашенный по карте покраски
-    Toon(usize),        // объёмная мультяшная, номер цвета
+    Toon(usize),        // объёмная мультяшная, номер цвета; сейчас таких в каталоге нет
 }
 pub struct Skin { pub key: &'static str, pub name: &'static str, pub look: Look, pub size: f32 }
 
@@ -15,24 +15,14 @@ pub const CORVETTE: &[u8] = include_bytes!("../assets/skins/corvette.png");
 pub const CORVETTE_PAINT: &[u8] = include_bytes!("../assets/skins/corvette_paint.png");
 macro_rules! png { ($k:literal, $n:literal, $s:literal) => { Skin { key: $k, name: $n, look: Look::Png(include_bytes!(concat!("../assets/skins/", $k, ".png"))), size: $s } } }
 const fn vette(key: &'static str, name: &'static str, c: [f32; 3]) -> Skin { Skin { key, name, look: Look::Corvette(c), size: 1.0 } }
-const fn toon(key: &'static str, name: &'static str, c: usize) -> Skin { Skin { key, name, look: Look::Toon(c), size: 0.9 } }
 
-const SKINS: [Skin; 28] = [
+const SKINS: [Skin; 13] = [
     Skin { key: "corvette", name: "Corvette\nчёрный", look: Look::Png(CORVETTE), size: 1.0 },
     vette("corvette_red", "Corvette\nкрасный", [0.90, 0.13, 0.15]),
     vette("corvette_blue", "Corvette\nсиний", [0.12, 0.40, 0.95]),
     vette("corvette_yellow", "Corvette\nжёлтый", [1.0, 0.76, 0.10]),
     vette("corvette_white", "Corvette\nбелый", [0.94, 0.95, 0.97]),
     vette("corvette_orange", "Corvette\nоранжевый", [1.0, 0.44, 0.08]),
-    png!("niva_white", "Нива\nбелая", 0.92),
-    png!("niva_blue", "Нива\nсиняя", 0.92),
-    png!("niva_pink", "Нива\nрозовая", 0.92),
-    png!("bus_white", "Буханка\nбелая", 1.04),
-    png!("bus_beige", "Буханка\nбежевая", 1.04),
-    png!("bus_black", "Буханка\nчёрная", 1.04),
-    png!("bus_blue", "Буханка\nсиняя", 1.04),
-    png!("bus_pink", "Буханка\nрозовая", 1.04),
-    png!("bus_bread", "Буханка\nбатон", 1.04),
     png!("lashes_pink", "Розовая\nс ресницами", 0.94),
     png!("skyline_blue", "Nissan\nсиний", 1.0),
     png!("skyline_stripes", "Nissan\nс полосами", 1.0),
@@ -40,12 +30,6 @@ const SKINS: [Skin; 28] = [
     png!("skyline_white", "Nissan\nбелый", 1.0),
     png!("skyline_black", "Nissan\nчёрный", 1.0),
     png!("supra_orange", "Supra\nоранжевая", 1.02),
-    toon("toon_teal", "Мультяшная\nбирюзовая", 0),
-    toon("toon_red", "Мультяшная\nкрасная", 1),
-    toon("toon_yellow", "Мультяшная\nжёлтая", 2),
-    toon("toon_purple", "Мультяшная\nфиолетовая", 3),
-    toon("toon_white", "Мультяшная\nбелая", 4),
-    toon("toon_black", "Мультяшная\nчёрная", 5),
 ];
 
 static BUILT: [Skin; SKINS.len()] = SKINS;
@@ -107,17 +91,26 @@ impl Art {
         if let Some(t) = &self.top { t.render(&pose, s, &mut self.sprite); }
         if let Some(c) = &mut self.car { c.cam = (KY, KZ); c.render(&pose, s, &mut self.sprite); }
     }
-    /// Квадратная иконка (премультиплицированный ARGB).
-    pub fn icon(skin: usize, px: usize) -> Vec<u32> {
-        let mut a = Art::new(skin);
-        a.draw(px as f32 / if is_toon(skin) { 2.05 } else { 1.95 }, if is_toon(skin) { 0.75 } else { -0.785 });
-        let s = &a.sprite;
-        let o = (s.size as i32 - px as i32) / 2;
-        let mut out = vec![0; px * px];
-        for y in 0..px as i32 { for x in 0..px as i32 {
-            let (u, v) = (x + o, y + o);
-            if u >= 0 && v >= 0 && u < s.size as i32 && v < s.size as i32 { out[(y * px as i32 + x) as usize] = s.argb[(v * s.size as i32 + u) as usize]; }
-        }}
-        out
-    }
+}
+
+/// Значок программы нужного размера (премультиплицированный ARGB). Тот же, что у файла и в Discord.
+pub fn logo(px: usize) -> Vec<u32> {
+    let mut r = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/icon.png")[..])).read_info().expect("png");
+    let mut b = vec![0; r.output_buffer_size().expect("png")];
+    r.next_frame(&mut b).expect("png");
+    let n = r.info().width as usize;
+    let k = n as f32 / px as f32;
+    // среднее по площади: каждая точка собирает все точки исходника, которые она накрывает
+    let span = |i: usize| { let (a, z) = (i as f32 * k, (i + 1) as f32 * k);
+        (a as usize..(z.ceil() as usize).min(n)).map(move |j| (j, (z.min(j as f32 + 1.0) - a.max(j as f32)).max(0.0))) };
+    (0..px * px).map(|i| {
+        let (mut c, mut w) = ([0f32; 4], 0.0);
+        for (y, wy) in span(i / px) { for (x, wx) in span(i % px) {
+            let q = &b[(y * n + x) * 4..][..4]; let v = wx * wy; w += v;
+            c[3] += q[3] as f32 * v;
+            for e in 0..3 { c[e] += q[e] as f32 * q[3] as f32 / 255.0 * v; }
+        } }
+        let u = |e: usize| (c[e] / w + 0.5) as u32;
+        u(3) << 24 | u(0) << 16 | u(1) << 8 | u(2)
+    }).collect()
 }

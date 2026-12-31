@@ -34,6 +34,7 @@ impl Band<'_> {
         let r = IRect { x0: q.x0.max(0), y0: q.y0.max(self.y0), x1: q.x1.min(self.w as i32), y1: q.y1.min(self.y1) };
         if r.is_empty() { IRect { x0: 0, y0: 0, x1: 0, y1: 0 } } else { r }
     }
+    pub fn width(&self) -> usize { self.w }
     #[inline] pub fn px(&mut self, x: i32, y: i32) -> &mut u32 { &mut self.buf[(y - self.y0) as usize * self.w + x as usize] }
     #[inline] pub fn row(&mut self, y: i32, a: i32, b: i32) -> &mut [u32] { let o = (y - self.y0) as usize * self.w; &mut self.buf[o + a as usize..o + b as usize] }
 }
@@ -51,6 +52,7 @@ pub struct Scene {
     pub skid_life: f32, // секунд, 0 = следов нет
     glow: Glow, lamp: f32, phase: f32, bass: f32,
     pub lamps: bool,        // фары включены
+    pub road: Option<crate::game::Ribbon>, pub labels: Vec<crate::game::Label>, pub under: Vec<crate::game::Label>, under_was: Vec<crate::game::Label>, // мини-игра: дорога под машиной и табло поверх всего
     pub neon: Vec<usize>,   // цвет неона для каждого скина из skins
 }
 
@@ -72,7 +74,7 @@ impl Scene {
             w, h, skid: vec![0; w * h], tw, live: vec![false; tw * th], faded: vec![0.0; tw * th], cursor: 0, time: 0.0,
             gw: w.div_ceil(G), gh: h.div_ceil(G), cur: vec![false; w.div_ceil(G) * h.div_ceil(G)], prev: vec![false; w.div_ceil(G) * h.div_ceil(G)],
             slots: vec![], tops: vec![], fx: Fx::new(), top_view: true, threads: std::env::var("DRIFTCAR_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))),
-            skins: vec![0], skid_life: 13.0, glow: Glow::new(), lamp: 0.0, phase: 0.0, bass: 0.0, lamps: false, neon: vec![],
+            skins: vec![0], skid_life: 13.0, glow: Glow::new(), lamp: 0.0, phase: 0.0, bass: 0.0, lamps: false, neon: vec![], road: None, labels: vec![], under: vec![], under_was: vec![],
         }
     }
 
@@ -103,7 +105,7 @@ impl Scene {
 
     /// Стереть всё нарисованное; вернуть, что обновить.
     pub fn clear(&mut self, buf: &mut [u32], dirty: &mut Vec<IRect>) {
-        buf.fill(0); self.skid.fill(0); self.live.fill(false); self.prev.fill(false);
+        buf.fill(0); self.skid.fill(0); self.live.fill(false); self.prev.fill(false); self.under_was.clear();
         dirty.clear(); dirty.push(IRect { x0: 0, y0: 0, x1: self.w as i32, y1: self.h as i32 });
     }
 
@@ -117,6 +119,13 @@ impl Scene {
             for y in y0.max(0.0) as usize / G..=(y1 as usize / G).min(gh - 1) { for x in x0.max(0.0) as usize / G..=(x1 as usize / G).min(gw - 1) { m[y * gw + x] = true; } }
         };
         let mut once = vec![]; // места, которые изменились только в этом кадре
+        // сцена под машинами почти не меняется: обновляем только то, что сдвинулось или сменило картинку
+        for i in 0..self.under.len().max(self.under_was.len()) {
+            let (a, b) = (self.under.get(i), self.under_was.get(i));
+            if let (Some(a), Some(b)) = (a, b) { if a.same(b) { continue; } }
+            for l in [a, b].into_iter().flatten() { once.push([l.x as f32, l.y as f32, (l.x + l.w) as f32, (l.y + l.h()) as f32]); }
+        }
+        self.under_was.clone_from(&self.under);
         for c in cars.iter_mut() {
             let skids = std::mem::take(&mut c.skids);
             if self.skid_life <= 0.5 { continue; }
@@ -181,7 +190,7 @@ impl Scene {
             Lit {
                 size: if self.top_view { skin_of(k).size } else { 1.0 }, neon, lamp: self.lamp, power: 0.80 + 0.32 * self.bass,
                 colors: if neon > 0 { Glow::colors(neon, self.phase, f.beats) } else { vec![] },
-                mark: if c.hands.is_some() { 1.0 + c.time } else { 0.0 },
+                mark: if c.hands.is_some() && !c.letgo && self.road.is_none() { 1.0 + c.time } else { 0.0 },
             }
         }).collect();
 
@@ -189,6 +198,12 @@ impl Scene {
         for (c, l) in cars.iter().zip(&lits) { self.glow.bounds(c, l, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for s in &self.slots[..cars.len()] { mark(&mut cur, s.at.x0 as f32, s.at.y0 as f32, s.at.x1 as f32, s.at.y1 as f32); }
         for c in cars.iter() { Fx::fire_bounds(c, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
+        for c in cars.iter() { if let Some((a, b)) = tow(c) { // вдоль резинки
+            let (n, m) = (((b[0] - a[0]).hypot(b[1] - a[1]) / 24.0).ceil().max(1.0), c.scale * 0.55);
+            for i in 0..=n as usize { let u = i as f32 / n; let (x, y) = (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u); mark(&mut cur, x - m, y - m, x + m, y + m); }
+        } }
+        if let Some(r) = &self.road { r.bounds(|a, b, x, y| mark(&mut cur, a, b, x, y)); }
+        for l in &self.labels { mark(&mut cur, l.x as f32, l.y as f32, (l.x + l.w) as f32, (l.y + l.h()) as f32); }
         let smoke = self.fx.prepare(cars, w, h, |a, b, x, y| mark(&mut cur, a, b, x, y));
         // перерисовать: что занято сейчас, что было занято раньше, и свежие следы
         let mut todo: Vec<bool> = cur.iter().zip(&self.prev).map(|(a, b)| *a || *b).collect();
@@ -204,7 +219,7 @@ impl Scene {
         order.sort_by(|a, b| cars[*a].y.total_cmp(&cars[*b].y));
         let rects: Vec<IRect> = self.slots[..cars.len()].iter().map(|s| s.at).collect();
         let (slots, fx, skid, cars, glow, lits) = (&self.slots, &self.fx, &self.skid, &*cars, &self.glow, &lits);
-        let (todo_r, order, rects, flashes) = (&todo, &order, &rects, &flashes);
+        let (todo_r, order, rects, flashes, road, labels, under) = (&todo, &order, &rects, &flashes, &self.road, &self.labels, &self.under);
         let compose = move |mut b: Band| {
             for gy in b.y0 as usize / G..(b.y1 as usize).div_ceil(G) { for gx in 0..gw {
                 if !todo_r[gy * gw + gx] { continue; }
@@ -214,14 +229,28 @@ impl Scene {
                     for (s, d) in skid[o + q.x0 as usize..o + q.x1 as usize].iter().zip(b.row(y, q.x0, q.x1)) { *d = if *s == 0 { 0 } else { skid_px(*s) }; }
                 }
             }}
+            // под машинами рисуем строго в обновляемых клетках: в остальных картинка уже лежит
+            if !under.is_empty() { for gy in b.y0 as usize / G..(b.y1 as usize).div_ceil(G) {
+                let mut x = 0;
+                while x < gw {
+                    if !todo_r[gy * gw + x] { x += 1; continue; }
+                    let from = x;
+                    while x < gw && todo_r[gy * gw + x] { x += 1; }
+                    let q = IRect { x0: (from * G) as i32, y0: (gy * G) as i32, x1: (x * G) as i32, y1: (gy * G + G) as i32 };
+                    for l in under { l.draw_in(&mut b, q); }
+                }
+            } }
+            if let Some(r) = road { r.draw(&mut b); }
             for c in cars { fx.draw_glow(&mut b, c); }
             for &i in order { blit(&mut b, &slots[i], true); }
             for (c, l) in cars.iter().zip(lits) { glow.ground(&mut b, c, l); }
             for &i in order { blit(&mut b, &slots[i], false); }
             for (c, l) in cars.iter().zip(lits) { glow.top(&mut b, c, l); }
+            for c in cars { draw_tow(&mut b, c); }
             let cover = |n: usize, x: i32, y: i32| { let r = rects[n]; if x < r.x0 || y < r.y0 || x >= r.x1 || y >= r.y1 { 0 } else { slots[n].sprite.argb[((y - r.y0) * (r.x1 - r.x0) + x - r.x0) as usize] >> 24 } };
             fx.draw_smoke(&mut b, smoke, rects, cover, flashes);
             for c in cars { fx.draw_fire(&mut b, c); }
+            for l in labels { l.draw(&mut b); }
         };
         let busy = todo.iter().filter(|t| **t).count();
         let threads = if busy > 70 { self.threads } else { 1 };
@@ -258,6 +287,39 @@ impl Scene {
                 if best.map_or(true, |b| extra < b.0) { best = Some((extra, i, j)); }
             }}
             match best { Some((e, i, j)) if e <= 60_000 || dirty.len() > 4 => { let r = dirty.swap_remove(j); dirty[i] = dirty[i].union(&r); } _ => break }
+        }
+    }
+}
+
+/// Машину тянут мышкой: от носа к руке натянута резинка. Концы в точках экрана.
+fn tow(c: &Sim) -> Option<([f32; 2], [f32; 2])> {
+    let m = c.hands?.drag?;
+    let (sn, cs) = c.heading().sin_cos();
+    Some(([c.x + cs * 0.75 * c.scale, (c.y + sn * 0.75 * c.scale) * c.ky], [c.x + m[0] * c.scale, (c.y + m[1] * c.scale) * c.ky]))
+}
+fn draw_tow(out: &mut Band, c: &Sim) {
+    let Some((a, b)) = tow(c) else { return };
+    let s = c.scale;
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = (dx * dx + dy * dy).max(1e-6);
+    let m = s * 0.55;
+    let mut q = IRect::EMPTY; q.add(a[0].min(b[0]) - m, a[1].min(b[1]) - m, a[0].max(b[0]) + m, a[1].max(b[1]) + m);
+    let q = out.clip(q);
+    for y in q.y0..q.y1 {
+        let py = y as f32 + 0.5;
+        // только кусок строки рядом с резинкой: сама она наискосок через весь экран
+        let (u0, u1) = if dy.abs() < 1.0 { (0.0, 1.0) } else { let (e, f) = ((py - m - a[1]) / dy, (py + m - a[1]) / dy); (e.min(f).clamp(0.0, 1.0), e.max(f).clamp(0.0, 1.0)) };
+        let (e, f) = (a[0] + dx * u0, a[0] + dx * u1);
+        for x in (e.min(f) - m).max(q.x0 as f32) as i32..((e.max(f) + m) as i32 + 1).min(q.x1) {
+            let (px, qy) = (x as f32 + 0.5 - a[0], py - a[1]);
+            let u = ((px * dx + qy * dy) / l2).clamp(0.0, 1.0);
+            let line = (px - dx * u).hypot(qy - dy * u);
+            let hand = (px - dx).hypot(qy - dy);
+            let on = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+            let dark = on(line - s * 0.10);
+            let gold = on(line - s * 0.05).max(on(px.hypot(qy) - s * 0.13)).max(on((hand - s * 0.42).abs() - s * 0.07));
+            if dark > 0.0 { over(out.px(x, y), premul([18, 24, 26], (dark * 255.0) as u32)); }
+            if gold > 0.0 { over(out.px(x, y), premul([255, 216, 74], (gold * 255.0) as u32)); }
         }
     }
 }

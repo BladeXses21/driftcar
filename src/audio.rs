@@ -6,6 +6,7 @@ pub struct Features {
     pub bass: f32,      // огибающая баса 0..1
     pub beats: u32,     // счётчик ударов
     pub drops: u32,     // счётчик резких нарастаний
+    pub rush: f32,      // напор 0..1: растёт с темпом и жёсткостью, от него зависит скорость
     pub silent: bool,
 }
 
@@ -20,6 +21,8 @@ impl LowPass {
 }
 
 const BANDS: usize = 4;
+/// Напор, при котором машины едут ровно так, как стоит на ползунке скорости.
+pub const CALM: f32 = 0.2;
 
 pub struct Analyzer {
     sr: f32,
@@ -39,6 +42,7 @@ pub struct Analyzer {
     since_drop: f32,
     quiet_t: f32,
     mic: bool, noise: f32,
+    hard: f32, hits: f32, since_hit: f32, // жёсткость, нот в секунду
     pub out: Features,
 }
 
@@ -50,6 +54,7 @@ impl Analyzer {
             acc: [0.0; BANDS], acc_all: 0.0, prev_db: [-80.0; BANDS],
             fast: 0.0, reference: 0.02, flux_avg: 0.0, bass_flux_avg: 0.0, bright: 0.0,
             since_beat: 1.0, slow_int: 0.0, since_drop: 10.0, quiet_t: 10.0, mic: false, noise: 0.004,
+            hard: 0.0, hits: 0.0, since_hit: 1.0,
             out: Features { silent: true, ..Default::default() },
         }
     }
@@ -59,6 +64,8 @@ impl Analyzer {
 
     /// Средняя громкость сейчас: по ней выбирается, какое устройство слушать.
     pub fn level(&self) -> f32 { self.fast }
+
+    pub fn debug(&self) -> String { format!("[нот {:.1} жёстк {:.2} напор {:.2}]", self.hits, self.hard, self.out.rush) }
 
     pub fn push(&mut self, x: f32) {
         let x = if x.is_finite() { x } else { 0.0 } * if self.mic { 2.5 } else { 1.0 };
@@ -117,6 +124,12 @@ impl Analyzer {
         if rms < gate { self.quiet_t += dt } else { self.quiet_t = 0.0 }
         self.out.silent = self.quiet_t > if self.mic { 1.4 } else { 0.7 };
 
+        // сколько нот и ударов в секунду: быстрее музыка, больше число. Обычный поиск темпа путает его с двойным и половинным
+        self.since_hit += dt;
+        let hit = flux > 7.0 + 1.6 * self.flux_avg && self.since_hit > 0.075;
+        if hit { self.since_hit = 0.0; }
+        self.hits += (hit as u8 as f32 / dt - self.hits) * k(3.5);
+
         // удар баса
         self.since_beat += dt;
         self.out.bass += ((bass_rms / (self.reference * 0.9)).min(1.0) - self.out.bass)
@@ -129,20 +142,27 @@ impl Analyzer {
 
         // интенсивность
         let level = (self.fast / self.reference).clamp(0.0, 1.0);
-        let loud = ((20.0 * (self.fast + 1e-6).log10() + 38.0) / 26.0).clamp(0.0, 1.0);
+        // громкость в плеере не важна: тише становится, только когда звук еле слышен
+        let loud = 0.35 + 0.65 * ((20.0 * (self.fast + 1e-6).log10() + 58.0) / 12.0).clamp(0.0, 1.0);
         let act = (self.flux_avg / dt / 210.0).clamp(0.0, 1.0);
         let bright = (self.bright / 0.45).clamp(0.0, 1.0);
         let raw = if self.out.silent { 0.0 } else {
             let r = (0.46 * act + 0.34 * bright + 0.20 * loud) * (0.35 + 0.65 * level) * 1.25;
-            ((r - 0.36) / 0.56).clamp(0.06, 1.0).powf(1.25)
+            ((r - 0.36) / 0.56).clamp(0.0, 1.0)
         };
+        self.hard += (((raw - 0.45) / 0.50).clamp(0.0, 1.0) - self.hard) * k(1.5);
+        // играет хоть что-то: машины уже катаются, на средней музыке вовсю дрифтуют
+        let raw = if self.out.silent { 0.0 } else { 0.30 + 0.70 * raw.powf(0.85) };
+        let fast = ((self.hits - 1.2) / 3.2).clamp(0.0, 1.0);
+        let rush = if self.out.silent { 0.0 } else { (0.62 * fast + 0.38 * self.hard) * (0.4 + 0.6 * level) };
+        self.out.rush += (rush - self.out.rush) * k(0.8);
         let tau = if raw > self.out.intensity { 0.35 } else { 1.1 };
         self.out.intensity += (raw - self.out.intensity) * k(tau);
 
         // дроп: стало резко жёстче, чем было последние секунды
         self.since_drop += dt;
         self.slow_int += (self.out.intensity - self.slow_int) * k(4.0);
-        if self.out.intensity > self.slow_int + 0.2 && self.out.intensity > 0.5 && self.since_drop > 6.0 {
+        if self.out.intensity > self.slow_int + 0.17 && self.out.intensity > 0.66 && self.since_drop > 6.0 {
             self.out.drops = self.out.drops.wrapping_add(1);
             self.since_drop = 0.0;
         }
@@ -168,6 +188,7 @@ impl Cruise {
         }
         self.out.intensity = 0.72 + 0.14 * (self.t * 0.21).sin();
         self.out.silent = false;
+        self.out.rush = CALM;
         self.out
     }
 }
