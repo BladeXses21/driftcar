@@ -108,7 +108,8 @@ impl Wheel {
         let (r, b) = (f.iter().map(|q| q[2]).max().unwrap_or(1), f.iter().map(|q| q[3]).max().unwrap_or(1));
         let all = CreateRectRgn(0, 0, 0, 0);
         for (q, how) in f.iter().map(|q| (q, RGN_OR)).chain(hole.iter().map(|q| (q, RGN_DIFF))) { let one = CreateRectRgn(q[0] - x, q[1] - y, q[2] - x, q[3] - y); CombineRgn(all, all, one, how); let _ = DeleteObject(one); }
-        let _ = SetWindowPos(self.win, HWND_TOPMOST, x, y, r - x, b - y, SWP_NOACTIVATE);
+        // уже за рулём: порядок окон не трогаем, иначе окно руля встанет над дорогой
+        let _ = SetWindowPos(self.win, HWND_TOPMOST, x, y, r - x, b - y, if self.on { SWP_NOACTIVATE | SWP_NOZORDER } else { SWP_NOACTIVATE });
         SetWindowRgn(self.win, all, false); // область теперь принадлежит окну
         (self.field, self.hole) = (f, hole);
     }

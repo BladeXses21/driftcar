@@ -75,10 +75,14 @@ pub fn window() -> HWND { WIN.get() }
 static SHOWN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // открытое окно, для других потоков
 /// Открыто ли окно. Можно спрашивать из любого потока.
 pub fn is_open() -> bool { SHOWN.load(Relaxed) != 0 }
-/// Где окно на экране. Пусто, если оно закрыто или свёрнуто. Можно звать из любого потока.
-pub unsafe fn area() -> Option<[i32; 4]> {
+/// Окно, если оно открыто и не свёрнуто. Можно звать из любого потока.
+pub unsafe fn visible() -> Option<HWND> {
     let h = HWND(SHOWN.load(Relaxed) as _);
-    if h.is_invalid() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() { return None; }
+    (!h.is_invalid() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()).then_some(h)
+}
+/// Где оно на экране.
+pub unsafe fn area() -> Option<[i32; 4]> {
+    let h = visible()?;
     let mut q = RECT::default();
     // видимая рамка: у обычной по краям ещё несколько прозрачных точек
     if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, std::mem::size_of::<RECT>() as u32).is_err() || q.right <= q.left { GetWindowRect(h, &mut q).ok()?; }
