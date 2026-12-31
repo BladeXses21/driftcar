@@ -334,6 +334,7 @@ pub fn run() {
                 let h = if auto { p.game.pilot(&p.world.cars[0]) } else { h };
                 p.world.set_tune(settings::tune());
                 p.world.driver = Some((0, h));
+                if SET.test_pop.swap(false, Relaxed) { p.world.pop_now(); }
                 if wheel.bang() { p.world.cars[0].bang(); }
                 p.world.step(dt, &f, None);
                 if let Some(e) = p.game.step(dt, &h, &mut p.world.cars[0]) { p.board.event(e, &p.game); }
